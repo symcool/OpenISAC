@@ -140,13 +140,13 @@ ldpc:
 
 | 参数 | 类型/单位 | 典型值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `ldpc.code_mode` | `string` | `short` | `short` 为 1,008 位母码，`long` 为 16,200 位母码。 |
+| `ldpc.code_mode` | `string` | `short` | `short` 为 1,008 位母码，`long` 为 16,200 位母码。 `nr_bg2` 使用 BG2、Zc=64，每块承载 64 字节。两端须使用 QPSK、码率 `1/2` 和 `outer_code: none`。 |
 | `ldpc.long_info_bits` | `int` | `14400` | 长码信息位数。可选 `13320` 或 `14400`，前者有更多校验位。 |
 | `ldpc.outer_code` | `string` | `none` | `bch2_crc24`、`bch4_crc24` 分别纠正每个外码块内至多 2、4 位错误，再以 CRC-24 复核。检测失败则丢弃整个包。 |
 | `ldpc.code_rate` | `string` | `1/2` | 短码码率为 `1/2`、`2/3` 或 `3/4`；两端须一致，修改后重启两端。 |
 | `ldpc.decoder_iterations` | `int` | `12` | LDPC 最大迭代次数，必须大于等于 1；保留 syndrome 提前结束。 |
 | `ldpc.nms_normalization_factor` | `float` | `0.75` | NMS 归一化系数，有限值且在 `(0, 1]` 内；Q16 模式使用 `0.125` 的整数倍。 |
-| `ldpc.fixed_point` | `bool` | `false` | 使用 int16/Q16 layered-NMS CPU 解码器而不是 float32。 |
+| `ldpc.fixed_point` | `bool` | `false` | 使用 int16/Q16 layered-NMS CPU 解码器而不是 float32。 `nr_bg2` 模式量化输入软信息，内部按单精度迭代。 |
 | `ldpc.fixed_point_scale` | `int` | `16` | 固定点模式下 int16 饱和前的 LLR 缩放。 |
 
 这两项用于 BS 上行的 CPU 译码，float32 和 Q16 共用设置。GPU 使用长码或启用外码时也采用这两项设置。省略时使用 12 次迭代和系数 0.75。已有 YAML 的显式值继续生效；要在已有配置中使用这组默认值，请更新这两项。可在 [Web 配置控制台](/zh-cn/docs/tools-workflows/web-config-console/) 的 **LDPC** 中修改，保存后重启后端。Q16 支持 `0.125、0.25、0.375、0.5、0.625、0.75、0.875、1.0`；LLR 比例仅在 `fixed_point: true` 时参与计算。增加迭代次数可能改善纠错，同时增加弱信号时的计算量。

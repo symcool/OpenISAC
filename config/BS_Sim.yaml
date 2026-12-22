@@ -168,7 +168,7 @@ sensing:
 
 # ===== LDPC decode =====
 ldpc:
-  code_mode: short                  # Payload LDPC mother code: short (1008 bits) or long (16200 bits)
+  code_mode: short                  # Payload LDPC mode: short, long, or nr_bg2 (QPSK, rate 1/2, outer_code none)
   long_info_bits: 14400             # Long information block: 13320 or 14400 bits
   outer_code: none                  # Payload protection: none, bch2_crc24, bch4_crc24
   code_rate: "1/2"                  # Short-code rate: 1/2, 2/3, 3/4; match BS and UE

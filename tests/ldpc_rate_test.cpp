@@ -146,6 +146,55 @@ void outer_code_vectors() {
     }
 }
 
+void nr_bg2_profile() {
+    using Frame = LdpcPacketFraming;
+    using Bits = LDPCCodec::AlignedIntVector;
+    using Bytes = LDPCCodec::AlignedByteVector;
+    LdpcDecodeConfig cfg;
+    cfg.profile = LdpcProfile::from_version(10);
+    cfg.fixed_point = true;
+    const auto p = cfg.profile;
+    require(p.nr_bg2 && p.version() == 10 && p.info_bytes() == 64, "BG2 version/geometry");
+    LDPCCodec codec(make_payload_ldpc_cfg(cfg));
+    DigitalModulation mod(ModulationScheme::Qpsk);
+    CpuPayloadEncoder encoder(cfg, mod);
+    Bytes out;
+    std::mt19937 gen(492);
+    for (uint16_t len : {1, 63, 64, 65, 128, 1316, 16384, 65507}) {
+        LdpcMiniHeader h{p.version(), 0, len, p.block_field(len), 7}, decoded{};
+        const auto word = Frame::pack_header(h);
+        require(Frame::unpack_header(word, decoded, 10) && !Frame::unpack_header(word, decoded, 1),
+                "BG2 profile rejection");
+        std::vector<uint8_t> raw(len);
+        for (auto& b : raw)
+            b = uint8_t(gen());
+        Bits tokens;
+        encoder.append(raw.data(), len, tokens);
+        require(tokens.size() == p.blocks(len) * 512 &&
+                    tokens.size() + 128 == encoder.mapping.packet_symbols(len),
+                "BG2 RE");
+        LDPCCodec::AlignedFloatVector iq, soft, work;
+        for (auto t : tokens) {
+            iq.push_back(t & 2 ? -16 : 16);
+            iq.push_back(t & 1 ? -16 : 16);
+        }
+        encoder.mapping.demap(len, iq.data(), 1, soft, work);
+        codec.decode_frame(soft, out);
+        require(codec.words_valid(0, p.blocks(len)) && out.size() == 64 * p.blocks(len) &&
+                    !std::memcmp(out.data(), raw.data(), len),
+                "BG2 payload or padding");
+        soft[150] = soft[150] < 0 ? 1 : -1;
+        codec.decode_frame(soft, out);
+        require(codec.words_valid(0, p.blocks(len)) && !std::memcmp(out.data(), raw.data(), len),
+                "BG2 soft correction");
+        LDPCCodec::AlignedShortVector quantized(soft.begin(), soft.end());
+        codec.decode_frame(quantized, out);
+        require(codec.words_valid(0, p.blocks(len)) && !std::memcmp(out.data(), raw.data(), len),
+                "BG2 Q16 input");
+    }
+    std::cout << "BG2: packet geometry, soft correction and Q16 input passed\n";
+}
+
 void payload_profiles() {
     using Bytes = LDPCCodec::AlignedByteVector;
     using Bits = LDPCCodec::AlignedIntVector;
@@ -335,6 +384,7 @@ void round_trips(const std::string& root) {
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "usage: LDPCRateTest SOURCE_ROOT");
+        nr_bg2_profile();
         yaml_config();
         outer_code_vectors();
         payload_profiles();

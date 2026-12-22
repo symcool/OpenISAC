@@ -47,7 +47,8 @@ public:
         for (size_t i = 0; i < count; ++i) {
             const auto& header = _headers[i];
             auto* payload = reinterpret_cast<uint8_t*>(decoded.data() + offset);
-            if (_outer.recover(payload, header.payload_len))
+            if (codec.words_valid(offset / _profile.info_bytes(), _profile.blocks(header.payload_len)) &&
+                _outer.recover(payload, header.payload_len))
                 deliver(header, payload);
             offset += _profile.blocks(header.payload_len) * _profile.info_bytes();
         }

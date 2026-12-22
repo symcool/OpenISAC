@@ -25,9 +25,10 @@ const content = isZh
           detail: "同一套平台既支持 BS 侧单站感知，也支持 UE 侧双站感知。",
         },
         {
-          value: "OTA 同步",
-          label: "分布式实验能力",
-          detail: "双站实验无需依赖有线同步链路。",
+          value: "eRTM",
+          label: "双向定时",
+          href: "/zh-cn/docs/signal-processing/bistatic-sensing/#ertm-双向定时选项-1",
+          detail: "利用上下行信道互易性校正收发时偏，无直达径时也能估计绝对传播时延。",
         },
       ],
       heroFootnote: "* 在 i7 10700 + USRP X310 平台上已完成通信以及单站、双站感知验证。",
@@ -37,20 +38,38 @@ const content = isZh
       ],
       overview: {
         kicker: "Why OpenISAC",
-        title: "面向高带宽 OTA 实验的 OFDM ISAC 平台",
-        lead: "OpenISAC 适合需要真实空口实验的研究团队，在尽量保持代码可读、易改和贴近 PHY 的前提下，提供高带宽通信与感知能力。",
+        title: "项目亮点",
+        lead: "OpenISAC 支持实时 OFDM 通信、基站（BS）单站感知和用户端（UE）双站感知。双站感知可通过 eRTM 在空口完成双向定时。",
         cards: [
           {
-            title: "为 OTA 实验而不是纯仿真设计",
-            body: "OpenISAC 处在“仿真代码”和“完整标准栈”之间，让研究者更快把想法跑到真实 USRP 链路上。",
+            title: "实时感知谱",
+            href: "/zh-cn/docs/tools-workflows/sensing-viewers/",
+            body: "单通道即可实时查看时延–多普勒谱和微多普勒谱，观察目标运动和旋翼微动。",
           },
           {
-            title: "实时链路与前端工具分工清晰",
-            body: "C++ 负责实时 PHY 与感知主链路，Python 负责可视化、分析和网页配置等外围工具。",
+            title: "TDD / FDD 双工通信",
+            href: "/zh-cn/docs/reference/bs-yaml/#uplink",
+            body: "支持时分双工和频分双工，可在同一载频上分时收发，也可为上下行分配不同载频。",
           },
           {
-            title: "运行配置成本低",
-            body: "YAML 驱动运行时配置，仓库内已有 X310/B210 模板，同时提供 CPU 隔离和网页配置工具。",
+            title: "星座图与信道编码",
+            href: "/zh-cn/docs/reference/bs-yaml/#modulation",
+            body: "上下行载荷共用一种调制方式，可选 BPSK、QPSK、8PSK、16QAM、32QAM 或 64QAM。LDPC 编码支持多种码长和码率。",
+          },
+          {
+            title: "多通道阵列感知",
+            href: "/zh-cn/docs/tools-workflows/sensing-viewers/",
+            body: "利用阵元间的相位差估计来波方向（AoA），在扇形图上查看目标方位。",
+          },
+          {
+            title: "多种射频硬件",
+            href: "/zh-cn/docs/getting-started/build/",
+            body: "支持 USRP X310、B210 等 UHD 设备和 OmniCore SDR。UE 还支持使用 XR1710G 接收下行信号。",
+          },
+          {
+            title: "Sionna RT 信道仿真",
+            href: "/zh-cn/docs/simulation/sionna-rt/",
+            body: "模拟楼群中的无人机和路口车辆，录制并回放信道，用同一套 BS 和 UE 程序对比仿真与空口实验。",
           },
         ],
       },
@@ -171,9 +190,11 @@ const content = isZh
           detail: "Support both BS-side monostatic sensing and UE-side bistatic sensing in one platform.",
         },
         {
-          value: "OTA Sync",
-          label: "Distributed operation",
-          detail: "Run bistatic experiments without depending on wired synchronization links.",
+          value: "eRTM",
+          label: "Bidirectional timing",
+          href: "/docs/signal-processing/bistatic-sensing/#ertm-bidirectional-timing-option-1",
+          detail:
+            "Use channel reciprocity to correct timing offsets and estimate absolute delays even without line of sight.",
         },
       ],
       heroFootnote:
@@ -184,20 +205,38 @@ const content = isZh
       ],
       overview: {
         kicker: "Why OpenISAC",
-        title: "Built for high-bandwidth OTA ISAC experiments",
-        lead: "OpenISAC is a high-bandwidth OFDM ISAC platform for teams that need real OTA experiments with a stack that stays readable, modifiable, and close to the physical layer.",
+        title: "Project highlights",
+        lead: "OpenISAC supports real-time OFDM communication, monostatic sensing at the BS, and bistatic sensing at the UE. The two radios can use eRTM for over-the-air timing.",
         cards: [
           {
-            title: "Built for OTA experiments",
-            body: "OpenISAC sits between simulation code and full standards stacks, so teams can move from idea to real hardware faster.",
+            title: "Live sensing spectra",
+            href: "/docs/tools-workflows/sensing-viewers/",
+            body: "A single receive channel can show target motion in the delay–Doppler spectrum and moving parts such as rotors in the micro-Doppler spectrum.",
           },
           {
-            title: "Real-time radio path",
-            body: "C++ handles the real-time PHY and sensing path, while Python tools cover visualization, analysis, and control workflows.",
+            title: "TDD and FDD",
+            href: "/docs/reference/bs-yaml/#uplink",
+            body: "Send data in both directions using separate time slots on one carrier or separate carriers for the uplink and downlink.",
           },
           {
-            title: "Minimal configuration friction",
-            body: "Runtime behavior is YAML-driven, with templates for X310 and B210 plus utilities for CPU isolation and web-based config editing.",
+            title: "Constellation diagrams and channel coding",
+            href: "/docs/reference/bs-yaml/#modulation",
+            body: "Uplink and downlink payloads share one modulation scheme chosen from BPSK, QPSK, 8PSK, 16QAM, 32QAM, and 64QAM. LDPC coding supports multiple block lengths and code rates.",
+          },
+          {
+            title: "Multichannel array sensing",
+            href: "/docs/tools-workflows/sensing-viewers/",
+            body: "Estimate the angle of arrival (AoA) from phase differences across receive elements and view target bearings on a sector plot.",
+          },
+          {
+            title: "Radio hardware",
+            href: "/docs/getting-started/build/",
+            body: "Use USRP X310, B210, other UHD radios, or OmniCore SDR. The UE can also receive downlink signals on the XR1710G.",
+          },
+          {
+            title: "Sionna RT simulation",
+            href: "/docs/simulation/sionna-rt/",
+            body: "Model drones and road traffic, record and replay channels, and compare simulation with over-the-air experiments using the same BS and UE programs.",
           },
         ],
       },
@@ -324,7 +363,7 @@ const content = isZh
               content.stats.map((item) => (
                 <div class="stat-card">
                   <span class="stat-value">
-                    {item.value}
+                    {item.href ? <a href={item.href}>{item.value}</a> : item.value}
                     {item.marker && <sup class="stat-marker">{item.marker}</sup>}
                   </span>
                   <div class="stat-label">{item.label}</div>
@@ -357,7 +396,9 @@ const content = isZh
         {
           content.overview.cards.map((card) => (
             <div class="feature-card">
-              <h3>{card.title}</h3>
+              <h3>
+                <a href={card.href}>{card.title}</a>
+              </h3>
               <p>{card.body}</p>
             </div>
           ))

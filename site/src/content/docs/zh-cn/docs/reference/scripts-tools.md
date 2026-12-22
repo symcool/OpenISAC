@@ -21,6 +21,14 @@ python3 scripts/plot_bi_sensing_fast.py
 
 如果窗口能打开但没有数据，先检查 YAML 中的感知输出开关、IP/端口和后端日志，而不是重复启动查看器。
 
+## Sionna RT 仿真
+
+以下脚本使用 `scripts/raytrace/requirements.txt` 中的依赖（场景窗口另需 `PyQt6`、`pyqtgraph` 和 `PyOpenGL`）。环境搭建、录制与回放命令见 [Sionna RT 信道仿真](/zh-cn/docs/simulation/sionna-rt/)。
+
+- `scripts/raytrace/dashboard.py` 打开场景窗口，加载[自定义场景和阵列](/zh-cn/docs/simulation/sionna-scenes/)，并控制目标运动。
+- `scripts/raytrace/run.py` 在命令行启动 BS、UE 和信道仿真器。
+- `scripts/raytrace/build_rcs.py` 从三角面 PLY 网格[生成双站 RCS 表](/zh-cn/docs/simulation/sionna-rcs/)。
+
 ## OCXO 调试
 
 ```bash

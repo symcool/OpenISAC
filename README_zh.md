@@ -23,15 +23,14 @@ OpenISAC 是一个面向实时实验的 OFDM 通信感知一体化（ISAC）平�
 
 ## 项目亮点
 
-- 支持实时 OFDM 通信，以及单站和双站感知
-- 上下行载荷支持 BPSK、QPSK、8PSK、16QAM、32QAM 和 64QAM，可通过 YAML 或网页配置编辑器选择
-- 短 LDPC 支持 1/2（默认）、2/3、3/4 三种码率。上下行还可选择 16,200 位长 LDPC，并按需启用载荷 BCH 纠错和 CRC-24 检错。
-- 支持双站实验所需的空口同步机制
-- 可选的 [LoS 相位参考](https://openisac.zzw123app.top/zh-cn/docs/reference/ue-yaml/#los-相位参考) 可改善较差时钟下的感知表现；要求收发机之间有 LoS 且两者相对静止（YAML 配置开关，重启生效）。
-- 后端采用 C++ 实时链路，前端提供 Python 可视化与工具脚本
-- Docker 部署共享宿主机网络并使用 UHD 4.11；配置中的 USRP 默认使用 UHD 对应设备的镜像更新流程，MPM 版本不匹配时显示终端警告
-- 基于 YAML 的运行时配置，仓库内提供 X310/B210 样例，也可扩展到其他 UHD 支持的 USRP
-- 自带 CPU 隔离、绘图分析、网页配置与进程控制工具
+- 支持**实时 OFDM 通信**、**BS 单站感知**和 **UE 双站感知**
+- 支持 **[eRTM 双向定时](https://openisac.zzw123app.top/zh-cn/docs/signal-processing/bistatic-sensing/#ertm-双向定时选项-1)**，利用上下行信道互易性补偿收发时偏，无直达径时也能估计目标路径的绝对传播时延
+- 支持 **TDD 时分双工**和 **FDD 频分双工**，可双向传输业务数据
+- 上下行均支持 **BPSK、QPSK、8PSK、16QAM、32QAM 和 64QAM**，可搭配多种码率的 LDPC 编码
+- 支持**多通道阵列感知**，利用阵元间的相位差估计目标的来波方向（AoA）
+- 实时显示**时延–多普勒谱**和**微多普勒谱**，可观察目标运动和旋翼等部件的微动
+- 支持 **USRP X310、B210** 等 UHD 设备和 **OmniCore SDR**，UE 还支持使用 **XR1710G** 接收下行信号
+- 支持 **Sionna RT 射线追踪**与信道录制回放，可模拟城市楼群中的无人机和道路车辆
 
 ## 一眼看懂
 
@@ -49,7 +48,7 @@ OpenISAC 是一个面向实时实验的 OFDM 通信感知一体化（ISAC）平�
 - [Docker 部署](https://openisac.zzw123app.top/zh-cn/docs/getting-started/docker/)
 - 先跑起来：[首次 OTA 运行](https://openisac.zzw123app.top/zh-cn/docs/getting-started/first-ota-run/)
 - 运行参数说明：[BS YAML 参考](https://openisac.zzw123app.top/zh-cn/docs/reference/bs-yaml/) 和 [UE YAML 参考](https://openisac.zzw123app.top/zh-cn/docs/reference/ue-yaml/)
-- 无 USRP 仿真：[信道仿真器](https://openisac.zzw123app.top/zh-cn/docs/tools-workflows/channel-simulator/)
+- 无 USRP 仿真：[信道仿真器](https://openisac.zzw123app.top/zh-cn/docs/simulation/channel-simulator/) · [Sionna RT 信道仿真](https://openisac.zzw123app.top/zh-cn/docs/simulation/sionna-rt/)
 - 网页控制台：[Web Config Console](https://openisac.zzw123app.top/zh-cn/docs/tools-workflows/web-config-console/)
 - 最近更新：[更新日志](CHANGELOG.md)
 

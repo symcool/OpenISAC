@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -30,6 +31,7 @@
 #include "AsyncLogger.hpp"
 #include "Common.hpp"
 #include "ShmRing.hpp"
+#include "RayChannel.hpp"
 
 using sim_shm::sample_t;
 using cf = std::complex<float>;
@@ -282,6 +284,57 @@ float scale_clean_signal_to_snr(sample_t* data, size_t count, double target_snr_
     return scale;
 }
 
+// Optional capture is isolated from radio threads. Never silently drop a block.
+class Capture {
+    static constexpr size_t capacity = 32;
+    std::vector<std::vector<cf>> _data;
+    size_t _counts[capacity]{};
+    std::atomic<size_t> _read{0}, _written{0};
+    std::atomic<bool> _done{false}, _error{false};
+    std::thread _thread;
+
+public:
+    Capture(const std::string& path, size_t size) : _data(capacity, std::vector<cf>(size)) {
+        std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(std::fopen(path.c_str(), "wbx"), &std::fclose);
+        if (!file)
+            throw std::runtime_error("cannot create new IQ recording " + path);
+        _thread = std::thread([this, file = std::move(file)]() {
+            for (;;) {
+                const size_t n = _read.load();
+                if (n == _written.load()) {
+                    if (_done.load() && n == _written.load())
+                        break;
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    continue;
+                }
+                size_t i = n % capacity;
+                if (std::fwrite(_data[i].data(), sizeof(cf), _counts[i], file.get()) != _counts[i]) {
+                    _error.store(true);
+                    return;
+                }
+                _read.store(n + 1);
+            }
+            if (std::fflush(file.get()))
+                _error.store(true);
+        });
+    }
+    bool finish() {
+        _done.store(true);
+        if (_thread.joinable())
+            _thread.join();
+        return !_error.load();
+    }
+    ~Capture() { finish(); }
+    void push(const cf* samples, size_t count) {
+        size_t n = _written.load(), i = n % capacity;
+        if (_error.load() || n - _read.load() >= capacity || count > _data[i].size())
+            throw std::runtime_error("IQ writer failed or fell behind");
+        std::copy_n(samples, count, _data[i].data());
+        _counts[i] = count;
+        _written.store(n + 1);
+    }
+};
+
 // Precomputed per-target parameters.
 struct Target {
     cf gain;                       // linear complex amplitude (magnitude from gain_db)
@@ -325,7 +378,7 @@ bool load_steering_override(const std::string& path, size_t num_targets, size_t 
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     async_logger::AsyncLoggerGuard async_logger_guard;
     std::signal(SIGINT, &handle_signal);
     std::signal(SIGTERM, &handle_signal);
@@ -348,6 +401,18 @@ int main(int argc, char** argv) {
                                  << "; running the simulator anyway.";
     }
 
+    const YAML::Node settings = YAML::LoadFile(config_file)["simulation"];
+    const auto model =
+        settings && settings["channel_model"] ? settings["channel_model"].as<std::string>() : "analytic";
+    const bool rt = model == "sionna_rt" || model == "replay";
+    if (!rt && model != "analytic")
+        throw std::runtime_error("invalid simulation.channel_model");
+    if (rt) {
+        cfg.simulation.targets.clear();
+        cfg.simulation.bistatic_targets.clear();
+        cfg.simulation.comm_multipath_taps.clear();
+        cfg.simulation.steering_override_file.clear();
+    }
     const SimConfig& sim = cfg.simulation;
     const double fs = cfg.rf_sampling.sample_rate;
     const double sample_rate_offset_ppm = sim.sample_rate_offset_ppm;
@@ -462,7 +527,36 @@ int main(int argc, char** argv) {
     for (const auto& tap : taps)
         max_delay = std::max(max_delay, tap.delay_samples);
 
-    const size_t L = static_cast<size_t>(max_delay) + 1; // history length
+    const size_t max_chunk = std::max<size_t>(cfg.samples_per_frame(), 4096);
+    std::unique_ptr<ray::Reader> rays;
+    std::unique_ptr<ray::Engine> engine, ul_engine;
+    if (rt) {
+        const auto node =
+            settings["channel_engine"] ? settings["channel_engine"] : YAML::Node(YAML::NodeType::Map);
+        ray::Settings options;
+        options.backend = node["backend"].as<std::string>("auto");
+        options.taps = node["fractional_delay_taps"].as<int>(32);
+        options.max_delay_us = node["max_delay_us"].as<double>(20);
+        options.device = node["gpu_device"].as<int>(0);
+        options.workers = node["worker_threads"].as<int>(0);
+        options.fft_threshold = node["fft_threshold"].as<int>(192);
+        options.gain = db_to_linear_amplitude(node["rx_gain_db"].as<double>(0));
+        if (enable_uplink && (sro_on || cfg.uplink.duplex.mode == DuplexMode::FDD))
+            throw std::runtime_error("reciprocal ray uplink requires TDD and zero SRO");
+        rays = std::make_unique<ray::Reader>(sim.session, fs, cfg.downlink.center_freq, 1 + num_channels);
+        if (rays->period < max_chunk)
+            throw std::runtime_error("ray period must cover at least one frame");
+        engine = std::make_unique<ray::Engine>(options, 1 + num_channels, max_chunk, fs,
+                                               cfg.downlink.center_freq, sim.timing_offset_samples);
+        if (enable_uplink)
+            ul_engine = std::make_unique<ray::Engine>(options, 1, max_chunk, fs, cfg.downlink.center_freq,
+                                                      sim.timing_offset_samples);
+        LOG_G_INFO_M(ChannelSim) << "[ChannelSim] model=" << model
+                                 << " engine=" << (engine->cuda() ? "cuda" : "cpu")
+                                 << " period=" << rays->period;
+    }
+    const size_t look = rt ? engine->lookahead() : 0;
+    const size_t L = rt ? engine->history() : static_cast<size_t>(max_delay) + 1; // history length
 
     // --- Build reciprocal uplink (UE->BS) communication channel ---
     // The uplink uses the same static taps and bistatic scatterer scene as the
@@ -479,7 +573,7 @@ int main(int argc, char** argv) {
         for (const auto& tg : uplink_bistatic_targets)
             ul_max_delay = std::max(ul_max_delay, tg.delay_samples);
     }
-    const size_t ul_L = static_cast<size_t>(ul_max_delay) + 1; // uplink history length
+    const size_t ul_L = rt ? L : static_cast<size_t>(ul_max_delay) + 1; // uplink history length
 
     // --- Noise setup ---
     const bool noise_on = sim.noise_power_dbfs > -200.0;
@@ -520,6 +614,16 @@ int main(int argc, char** argv) {
     cf uplink_cfo_phasor(1.0f, 0.0f);
     double last_logged_uplink_tx_correction_hz = 0.0;
     bool have_logged_uplink_tx_correction = false;
+
+    std::unique_ptr<Capture> capture;
+    size_t iq_channel = 0;
+    if (rt && settings["recording"] && settings["recording"]["record_iq"].as<bool>(false)) {
+        const auto rec = settings["recording"];
+        iq_channel = rec["iq_channel"].as<size_t>(0);
+        if (iq_channel > num_channels || (!iq_channel && !enable_comm))
+            throw std::runtime_error("invalid IQ recording channel");
+        capture = std::make_unique<Capture>(rec["file"].as<std::string>() + ".cf32", 2 * max_chunk);
+    }
 
     // --- Create shared-memory segments (hub is the creator) ---
     sim_shm::ShmControl ctrl;
@@ -586,17 +690,18 @@ int main(int argc, char** argv) {
         << "[ChannelSim] Shared memory ready. Waiting for transmit samples... (Ctrl-C to stop)";
 
     // --- Processing buffers ---
-    const size_t max_chunk = std::max<size_t>(cfg.samples_per_frame(), 4096);
     const size_t max_ul_input_chunk =
         static_cast<size_t>(
             std::ceil(static_cast<double>(max_chunk) * std::max(1.0, ue_to_bs_sample_rate_ratio))) +
         64;
     std::vector<sample_t> in_chunk(max_chunk);
-    std::vector<sample_t> ext(L + max_chunk); // [history | new chunk]
+    std::vector<sample_t> ext(L + look + max_chunk); // [history | new chunk]
     std::fill(ext.begin(), ext.begin() + L, sample_t(0.0f, 0.0f));
     std::vector<std::vector<sample_t>> out_sens(num_channels, std::vector<sample_t>(max_chunk));
     std::vector<sample_t> out_comm(max_chunk);
     std::vector<sample_t> comm_sro_out;
+    if (sro_on)
+        comm_sro_out.reserve(max_ul_input_chunk);
     PolyphaseSincResampler comm_sro_resampler(1.0 / ue_to_bs_sample_rate_ratio, ue_to_bs_sample_rate_ratio);
     // Uplink processing buffers: [history | new UE-clock chunk] for the TDL, plus
     // staging/output buffers. A BS-clock chunk of M samples spans about M*ratio
@@ -604,7 +709,7 @@ int main(int argc, char** argv) {
     std::vector<sample_t> ul_in(max_ul_input_chunk);
     std::vector<sample_t> ul_out(max_ul_input_chunk);
     std::vector<sample_t> ul_sro_out;
-    std::vector<sample_t> ul_ext(ul_L + max_ul_input_chunk);
+    std::vector<sample_t> ul_ext(ul_L + look + max_ul_input_chunk);
     if (enable_uplink)
         std::fill(ul_ext.begin(), ul_ext.begin() + ul_L, sample_t(0.0f, 0.0f));
     PolyphaseSincResampler ul_sro_resampler(ue_to_bs_sample_rate_ratio, 1.0 / ue_to_bs_sample_rate_ratio);
@@ -614,353 +719,460 @@ int main(int argc, char** argv) {
     // vectorizable, and parallelizable. Laid out flat as [target][sample].
     std::vector<cf> target_base(targets.size() * max_chunk);
 
+    std::vector<cf*> channels{out_comm.data()};
+    for (auto& row : out_sens)
+        channels.push_back(row.data());
+    if (rt && engine->cuda() && !sro_on)
+        for (size_t i = 0; i < channels.size(); i++)
+            channels[i] = engine->output(i);
+    std::vector<NoiseGen> generators;
+    if (rt)
+        for (size_t i = 0; i < channels.size(); i++)
+            generators.emplace_back(0xC0FFEE + 101 * i);
     uint64_t total_produced = 0;
+    bool failed = false;
+    double processing = 0, peak_ms = 0;
+    std::vector<double> times(8192);
+    size_t measured = 0;
+    auto pace_origin = std::chrono::steady_clock::now();
+    uint64_t last_count = 0;
     auto last_log = std::chrono::steady_clock::now();
-    auto next_release_time = last_log;
+
     int32_t last_logged_snr_centidb = std::numeric_limits<int32_t>::max();
 
-    while (!g_stop.load() && running->load(std::memory_order_acquire) != 0) {
-        if (!tx_ring.wait_for_timeline_origin(running, -1.0))
-            break;
-        const uint64_t tx_read_before = tx_ring.consumed();
-        const size_t M = tx_ring.pop_upto(in_chunk.data(), max_chunk, running);
-        if (M == 0)
-            break; // running cleared
-        const int64_t tx_origin = tx_ring.timeline_origin();
-        if (tx_origin == sim_shm::kShmTimelineUnset || tx_origin < 0 ||
-            tx_read_before > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
-            tx_origin > std::numeric_limits<int64_t>::max() - static_cast<int64_t>(tx_read_before)) {
-            LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] invalid downlink TX timeline origin/read position";
-            break;
-        }
-        const int64_t chunk_start_sample = tx_origin + static_cast<int64_t>(tx_read_before);
-        ctrl.set_sample_index(static_cast<uint64_t>(chunk_start_sample));
-
-        // Every simulated RX stream uses the same absolute origin as the first
-        // downlink air sample. Consumers may seek forward from this point using
-        // timed stream commands, exactly like device-clock anchored UHD RX.
-        for (auto& r : sens_rings) {
-            if (!r->timeline_origin_is_set() && !r->set_timeline_origin(chunk_start_sample)) {
-                LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] failed to establish sensing RX timeline";
-                running->store(0, std::memory_order_release);
+    try {
+        while (!g_stop.load() && running->load(std::memory_order_acquire) != 0) {
+            if (!tx_ring.wait_for_timeline_origin(running, -1.0))
+                break;
+            if (look && !total_produced && tx_ring.pop_block(ext.data() + L, look, running) != look)
+                break;
+            const uint64_t tx_read_before = tx_ring.consumed() - look;
+            const size_t M = rt ? tx_ring.pop_block(ext.data() + L + look, max_chunk, running)
+                                : tx_ring.pop_upto(in_chunk.data(), max_chunk, running);
+            const auto tick = std::chrono::steady_clock::now();
+            if (!total_produced)
+                pace_origin = last_log = tick;
+            if (M == 0 || (rt && M != max_chunk))
+                break; // running cleared
+            const int64_t tx_origin = tx_ring.timeline_origin();
+            if (tx_origin == sim_shm::kShmTimelineUnset || tx_origin < 0 ||
+                tx_read_before > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
+                tx_origin > std::numeric_limits<int64_t>::max() - static_cast<int64_t>(tx_read_before)) {
+                LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] invalid downlink TX timeline origin/read position";
                 break;
             }
-        }
-        if (enable_comm && !comm_ring.timeline_origin_is_set() &&
-            !comm_ring.set_timeline_origin(chunk_start_sample)) {
-            LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] failed to establish communication RX timeline";
-            break;
-        }
-        if (enable_uplink && !ul_rx_ring.timeline_origin_is_set() &&
-            !ul_rx_ring.set_timeline_origin(chunk_start_sample)) {
-            LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] failed to establish uplink RX timeline";
-            break;
-        }
+            const int64_t chunk_start_sample = tx_origin + static_cast<int64_t>(tx_read_before);
+            ctrl.set_sample_index(static_cast<uint64_t>(chunk_start_sample));
 
-        // Build extended buffer: history (L) followed by the new chunk (M).
-        std::copy(in_chunk.begin(), in_chunk.begin() + M, ext.begin() + L);
+            // Every simulated RX stream uses the same absolute origin as the first
+            // downlink air sample. Consumers may seek forward from this point using
+            // timed stream commands, exactly like device-clock anchored UHD RX.
+            for (auto& r : sens_rings) {
+                if (!r->timeline_origin_is_set() && !r->set_timeline_origin(chunk_start_sample)) {
+                    LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] failed to establish sensing RX timeline";
+                    running->store(0, std::memory_order_release);
+                    break;
+                }
+            }
+            if (enable_comm && !comm_ring.timeline_origin_is_set() &&
+                !comm_ring.set_timeline_origin(chunk_start_sample)) {
+                LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] failed to establish communication RX timeline";
+                break;
+            }
+            if (enable_uplink && !ul_rx_ring.timeline_origin_is_set() &&
+                !ul_rx_ring.set_timeline_origin(chunk_start_sample)) {
+                LOG_G_ERROR_M(ChannelSim) << "[ChannelSim] failed to establish uplink RX timeline";
+                break;
+            }
 
-        // Parallelize the monostatic work across channels only when the per-chunk
-        // workload is large enough to amortize the OpenMP fork overhead. Below this
-        // threshold the serial path is faster (the precompute+reorder already gives
-        // a ~2x SIMD win on its own); forking threads per chunk would only slow it.
-        const bool par_channels = num_channels * targets.size() * M >= (1u << 18); // ~262k complex MACs
+            // Build extended buffer: history (L) followed by the new chunk (M).
+            if (!rt)
+                std::copy(in_chunk.begin(), in_chunk.begin() + M, ext.begin() + L + look);
+            const int32_t snr_centidb = target_snr_centidb.load(std::memory_order_acquire);
+            const bool gpu_noise = rt && engine->cuda() && !sro_on && snr_centidb == kSnrControlDisabled;
+            if (rt) {
+                rays->advance(total_produced);
+                if (rays->late == 1 && !rays->has_next)
+                    LOG_G_WARN_M(ChannelSim) << "Ray snapshot older than two update intervals";
+                engine->process(ext.data(), channels.data(), M, total_produced, rays->previous, rays->next,
+                                rays->start, rays->has_next ? rays->period : UINT64_MAX, 0,
+                                gpu_noise ? noise_sigma : 0);
+            } else {
+
+                // Parallelize the monostatic work across channels only when the per-chunk
+                // workload is large enough to amortize the OpenMP fork overhead. Below this
+                // threshold the serial path is faster (the precompute+reorder already gives
+                // a ~2x SIMD win on its own); forking threads per chunk would only slow it.
+                const bool par_channels =
+                    num_channels * targets.size() * M >= (1u << 18); // ~262k complex MACs
 
 // --- Zero the monostatic sensing outputs ---
-#pragma omp parallel for schedule(static) if (par_channels)
-        for (size_t k = 0; k < num_channels; ++k) {
-            std::fill_n(out_sens[k].data(), M, sample_t(0.0f, 0.0f));
-        }
-
-        // --- Communication RX direct path: tapped-delay-line (LoS + static multipath) ---
-        // This is the strong, decodable component the comm receiver synchronizes to.
-        if (enable_comm) {
-            for (size_t n = 0; n < M; ++n) {
-                cf acc(0.0f, 0.0f);
-                for (const auto& tap : taps) {
-                    const size_t d = static_cast<size_t>(tap.delay_samples);
-                    acc += tap.gain * ext[L + n - d];
+#pragma omp parallel for schedule(static) if (par_channels)                                                  \
+    num_threads(static_cast<int>(std::max<size_t>(1, num_channels)))
+                for (size_t k = 0; k < num_channels; ++k) {
+                    std::fill_n(out_sens[k].data(), M, sample_t(0.0f, 0.0f));
                 }
-                out_comm[n] = acc;
-            }
-        }
 
-        // --- Monostatic target reflections: moving scatterers with delay + Doppler + steering ---
-        if (num_channels > 0 && !targets.empty()) {
-            // Phase 1 (serial): precompute each target's delayed, Doppler-shifted
-            // base signal once. The Doppler phasor recurrence is inherently serial;
-            // pulling it out here keeps the accumulation below vectorizable.
-            for (size_t t = 0; t < targets.size(); ++t) {
-                Target& tg = targets[t];
-                cf phasor = tg.doppler_phasor;
-                const size_t d = static_cast<size_t>(tg.delay_samples);
-                cf* b = target_base.data() + t * max_chunk;
-                for (size_t n = 0; n < M; ++n) {
-                    b[n] = tg.gain * ext[L + n - d] * phasor; // gain * x[n-d] * doppler
-                    phasor *= tg.doppler_step;
+                // --- Communication RX direct path: tapped-delay-line (LoS + static multipath) ---
+                // This is the strong, decodable component the comm receiver synchronizes to.
+                if (enable_comm) {
+                    for (size_t n = 0; n < M; ++n) {
+                        cf acc(0.0f, 0.0f);
+                        for (const auto& tap : taps) {
+                            const size_t d = static_cast<size_t>(tap.delay_samples);
+                            acc += tap.gain * ext[L + n - d];
+                        }
+                        out_comm[n] = acc;
+                    }
                 }
-                // Keep the phasor continuous across chunks; renormalize to avoid drift.
-                const float mag = std::abs(phasor);
-                if (mag > 1e-6f)
-                    phasor /= mag;
-                tg.doppler_phasor = phasor;
-            }
+
+                // --- Monostatic target reflections: moving scatterers with delay + Doppler + steering ---
+                if (num_channels > 0 && !targets.empty()) {
+                    // Phase 1 (serial): precompute each target's delayed, Doppler-shifted
+                    // base signal once. The Doppler phasor recurrence is inherently serial;
+                    // pulling it out here keeps the accumulation below vectorizable.
+                    for (size_t t = 0; t < targets.size(); ++t) {
+                        Target& tg = targets[t];
+                        cf phasor = tg.doppler_phasor;
+                        const size_t d = static_cast<size_t>(tg.delay_samples);
+                        cf* b = target_base.data() + t * max_chunk;
+                        for (size_t n = 0; n < M; ++n) {
+                            b[n] = tg.gain * ext[L + n - d] * phasor; // gain * x[n-d] * doppler
+                            phasor *= tg.doppler_step;
+                        }
+                        // Keep the phasor continuous across chunks; renormalize to avoid drift.
+                        const float mag = std::abs(phasor);
+                        if (mag > 1e-6f)
+                            phasor /= mag;
+                        tg.doppler_phasor = phasor;
+                    }
 // Phase 2 (parallel over channels): accumulate each target's steered
 // contribution with a contiguous, vectorizable inner loop. Channels are
 // independent, so there is no cross-thread aliasing on out_sens.
-#pragma omp parallel for schedule(static) if (par_channels)
-            for (size_t k = 0; k < num_channels; ++k) {
-                sample_t* dst = out_sens[k].data();
-                for (size_t t = 0; t < targets.size(); ++t) {
-                    const cf s = targets[t].steering[k];
-                    const cf* b = target_base.data() + t * max_chunk;
-                    for (size_t n = 0; n < M; ++n)
-                        dst[n] += s * b[n];
+#pragma omp parallel for schedule(static) if (par_channels)                                                  \
+    num_threads(static_cast<int>(std::max<size_t>(1, num_channels)))
+                    for (size_t k = 0; k < num_channels; ++k) {
+                        sample_t* dst = out_sens[k].data();
+                        for (size_t t = 0; t < targets.size(); ++t) {
+                            const cf s = targets[t].steering[k];
+                            const cf* b = target_base.data() + t * max_chunk;
+                            for (size_t n = 0; n < M; ++n)
+                                dst[n] += s * b[n];
+                        }
+                    }
                 }
-            }
-        }
 
-        // --- Bistatic target reflections onto the comm channel (single antenna, no steering) ---
-        if (enable_comm) {
-            for (auto& tg : bistatic_targets) {
-                cf phasor = tg.doppler_phasor;
-                const size_t d = static_cast<size_t>(tg.delay_samples);
-                for (size_t n = 0; n < M; ++n) {
-                    out_comm[n] += tg.gain * ext[L + n - d] * phasor; // gain * x[n-d] * doppler
-                    phasor *= tg.doppler_step;
-                }
-                const float mag = std::abs(phasor);
-                if (mag > 1e-6f)
-                    phasor /= mag;
-                tg.doppler_phasor = phasor;
-            }
-        }
-
-        size_t comm_count = M;
-        if (enable_comm && sro_on) {
-            comm_sro_resampler.append(out_comm.data(), M);
-            comm_sro_resampler.produce(comm_sro_out);
-            comm_count = comm_sro_out.size();
-            if (out_comm.size() < comm_count) {
-                out_comm.resize(comm_count);
-            }
-            std::copy(comm_sro_out.begin(), comm_sro_out.end(), out_comm.begin());
-        }
-
-        // --- Apply RX carrier frequency offset to the whole comm signal ---
-        if (enable_comm) {
-            const double rx_freq_correction_hz = ctrl.comm_rx_freq_correction_hz();
-            const double residual_cfo_hz = sim.cfo_hz + rx_freq_correction_hz;
-            if (!have_logged_rx_freq_correction ||
-                std::abs(rx_freq_correction_hz - last_logged_rx_freq_correction_hz) > 1e-3) {
-                LOG_G_INFO_M(ChannelSim)
-                    << "[ChannelSim] comm RX frequency correction=" << rx_freq_correction_hz
-                    << " Hz, residual CFO=" << residual_cfo_hz << " Hz";
-                last_logged_rx_freq_correction_hz = rx_freq_correction_hz;
-                have_logged_rx_freq_correction = true;
-            }
-            const double cfo_dphi =
-                (comm_rx_sample_rate > 0.0) ? (kTwoPi * residual_cfo_hz / comm_rx_sample_rate) : 0.0;
-            const cf cfo_step(static_cast<float>(std::cos(cfo_dphi)), static_cast<float>(std::sin(cfo_dphi)));
-            for (size_t n = 0; n < comm_count; ++n) {
-                out_comm[n] *= downlink_cfo_phasor;
-                downlink_cfo_phasor *= cfo_step;
-            }
-            const float mag = std::abs(downlink_cfo_phasor);
-            if (mag > 1e-6f)
-                downlink_cfo_phasor /= mag;
-        }
-
-        // --- Target SNR scaling ---
-        // The clean simulated signal is scaled before AWGN, so online SNR changes
-        // leave the noise floor fixed and adjust only the effective signal level.
-        const int32_t snr_centidb = target_snr_centidb.load(std::memory_order_acquire);
-        if (snr_centidb != last_logged_snr_centidb) {
-            if (snr_centidb == kSnrControlDisabled) {
-                LOG_G_INFO_M(ChannelSim) << "[ChannelSim] target SNR scaling is off";
-            } else {
-                LOG_G_INFO_M(ChannelSim)
-                    << "[ChannelSim] applying target SNR " << command_value_to_snr_db(snr_centidb) << " dB";
-            }
-            last_logged_snr_centidb = snr_centidb;
-        }
-        if (noise_on && snr_centidb != kSnrControlDisabled) {
-            const double target_snr_db = command_value_to_snr_db(snr_centidb);
-            for (size_t k = 0; k < num_channels; ++k) {
-                (void)scale_clean_signal_to_snr(out_sens[k].data(), M, target_snr_db, noise_power);
-            }
-            if (enable_comm) {
-                (void)scale_clean_signal_to_snr(out_comm.data(), comm_count, target_snr_db, noise_power);
-            }
-        }
-
-        // --- AWGN ---
-        if (noise_on) {
-            const float sigma = static_cast<float>(noise_sigma);
-            for (size_t k = 0; k < num_channels; ++k) {
-                noise_gen.add(out_sens[k].data(), M, sigma);
-            }
-            if (enable_comm) {
-                noise_gen.add(out_comm.data(), comm_count, sigma);
-            }
-        }
-
-        if (sim.pacing_enabled && fs > 0.0) {
-            const auto now = std::chrono::steady_clock::now();
-            if (next_release_time < now) {
-                next_release_time = now;
-            }
-            next_release_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double>(static_cast<double>(M) / fs));
-            if (next_release_time > now) {
-                std::this_thread::sleep_until(next_release_time);
-            }
-        }
-
-        // --- Publish ---
-        for (size_t k = 0; k < num_channels; ++k) {
-            sens_rings[k]->push_block(out_sens[k].data(), M, running);
-        }
-        if (enable_comm) {
-            comm_ring.push_block(out_comm.data(), comm_count, running);
-        }
-
-        // --- Uplink (UE->BS): drain UE TX for this BS-clock chunk, apply TDL + AWGN ---
-        // When SRO is enabled, the UE sample stream advances at UE/BS ratio relative
-        // to the BS clock, then the reciprocal resampler publishes rx.ul on the BS
-        // clock. The output timeline never pauses: before/after available UE TX
-        // samples the BS receives silence plus configured AWGN, matching a running
-        // radio clock instead of giving rx.ul an unrelated ring-local epoch.
-        if (enable_uplink) {
-            const size_t desired_ul_input =
-                sro_on ? std::max<size_t>(1, static_cast<size_t>(std::ceil(static_cast<double>(M) *
-                                                                           ue_to_bs_sample_rate_ratio)))
-                       : M;
-            std::fill_n(ul_in.data(), desired_ul_input, sample_t(0.0f, 0.0f));
-
-            // Map this BS-clock interval to the corresponding UE-stream sample
-            // offset. A future UE timed start leaves a zero prefix; a late reader
-            // discards stale samples so the two streams cannot silently acquire
-            // independent time origins.
-            size_t ul_insert_offset = 0;
-            bool ul_aligned_for_read = false;
-            if (ul_tx_ring.timeline_origin_is_set()) {
-                const int64_t ul_origin = ul_tx_ring.timeline_origin();
-                const long double relative_ue_samples =
-                    (static_cast<long double>(chunk_start_sample) - static_cast<long double>(ul_origin)) *
-                    static_cast<long double>(ue_to_bs_sample_rate_ratio);
-                if (relative_ue_samples < 0.0L) {
-                    const long double prefix = std::clamp<long double>(
-                        -relative_ue_samples, 0.0L, static_cast<long double>(desired_ul_input));
-                    ul_insert_offset = static_cast<size_t>(std::llround(prefix));
-                    ul_aligned_for_read = true;
-                } else {
-                    const uint64_t target = static_cast<uint64_t>(std::llround(std::min<long double>(
-                        relative_ue_samples, static_cast<long double>(std::numeric_limits<int64_t>::max()))));
-                    const uint64_t consumed = ul_tx_ring.consumed();
-                    if (consumed <= target) {
-                        const uint64_t stale = target - consumed;
-                        const size_t stale_bounded = static_cast<size_t>(std::min<uint64_t>(
-                            stale, static_cast<uint64_t>(std::numeric_limits<size_t>::max())));
-                        const size_t skipped = ul_tx_ring.skip_block(stale_bounded, running, 0.0);
-                        ul_aligned_for_read = skipped == stale;
-                    } else {
-                        // Rounding at a non-zero SRO can put the consumer one
-                        // sample ahead of the ideal mapping. Keep the stream
-                        // continuous rather than attempting to un-read.
-                        ul_aligned_for_read = true;
+                // --- Bistatic target reflections onto the comm channel (single antenna, no steering) ---
+                if (enable_comm) {
+                    for (auto& tg : bistatic_targets) {
+                        cf phasor = tg.doppler_phasor;
+                        const size_t d = static_cast<size_t>(tg.delay_samples);
+                        for (size_t n = 0; n < M; ++n) {
+                            out_comm[n] += tg.gain * ext[L + n - d] * phasor; // gain * x[n-d] * doppler
+                            phasor *= tg.doppler_step;
+                        }
+                        const float mag = std::abs(phasor);
+                        if (mag > 1e-6f)
+                            phasor /= mag;
+                        tg.doppler_phasor = phasor;
                     }
                 }
             }
-
-            if (ul_aligned_for_read && ul_insert_offset < desired_ul_input) {
-                (void)ul_tx_ring.pop_block(ul_in.data() + ul_insert_offset,
-                                           desired_ul_input - ul_insert_offset, running, 0.0);
+            size_t comm_count = M;
+            if (enable_comm && sro_on) {
+                comm_sro_resampler.append(out_comm.data(), M);
+                comm_sro_resampler.produce(comm_sro_out);
+                comm_count = comm_sro_out.size();
             }
 
-            std::copy(ul_in.begin(), ul_in.begin() + desired_ul_input, ul_ext.begin() + ul_L);
-            for (size_t n = 0; n < desired_ul_input; ++n) {
-                cf acc(0.0f, 0.0f);
-                for (const auto& tap : ul_taps) {
-                    const size_t d = static_cast<size_t>(tap.delay_samples);
-                    acc += tap.gain * ul_ext[ul_L + n - d];
+            // Keep the RF-rate destination fixed even if a positive SRO produces extra samples.
+            cf* comm = sro_on ? comm_sro_out.data() : channels[0];
+            // --- Apply RX carrier frequency offset to the whole comm signal ---
+            if (enable_comm) {
+                const double rx_freq_correction_hz = ctrl.comm_rx_freq_correction_hz();
+                const double residual_cfo_hz = sim.cfo_hz + rx_freq_correction_hz;
+                if (!have_logged_rx_freq_correction ||
+                    std::abs(rx_freq_correction_hz - last_logged_rx_freq_correction_hz) > 1e-3) {
+                    LOG_G_INFO_M(ChannelSim)
+                        << "[ChannelSim] comm RX frequency correction=" << rx_freq_correction_hz
+                        << " Hz, residual CFO=" << residual_cfo_hz << " Hz";
+                    last_logged_rx_freq_correction_hz = rx_freq_correction_hz;
+                    have_logged_rx_freq_correction = true;
                 }
-                ul_out[n] = acc;
-            }
-            for (auto& tg : uplink_bistatic_targets) {
-                cf phasor = tg.doppler_phasor;
-                const size_t d = static_cast<size_t>(tg.delay_samples);
-                for (size_t n = 0; n < desired_ul_input; ++n) {
-                    ul_out[n] += tg.gain * ul_ext[ul_L + n - d] * phasor;
-                    phasor *= tg.doppler_step;
+                const double cfo_dphi =
+                    (comm_rx_sample_rate > 0.0) ? (kTwoPi * residual_cfo_hz / comm_rx_sample_rate) : 0.0;
+                const cf cfo_step(static_cast<float>(std::cos(cfo_dphi)),
+                                  static_cast<float>(std::sin(cfo_dphi)));
+                // Interleave independent phasors so the recurrence vectorizes.
+                if (rt) {
+                    constexpr int lanes = 16;
+                    alignas(64) cf phase[lanes];
+                    for (int k = 0; k < lanes; k++)
+                        phase[k] = downlink_cfo_phasor * std::polar(1.f, float(k * cfo_dphi));
+                    const cf stride = std::polar(1.f, float(lanes * cfo_dphi));
+                    size_t n = 0;
+                    for (; n + lanes <= comm_count; n += lanes) {
+#pragma omp simd
+                        for (int k = 0; k < lanes; k++) {
+                            comm[n + k] *= phase[k];
+                            phase[k] *= stride;
+                        }
+                    }
+                    for (; n < comm_count; n++)
+                        comm[n] *= phase[n % lanes];
+                    downlink_cfo_phasor *= std::polar(1.f, float(comm_count * cfo_dphi));
+                } else {
+                    for (size_t n = 0; n < comm_count; ++n) {
+                        comm[n] *= downlink_cfo_phasor;
+                        downlink_cfo_phasor *= cfo_step;
+                    }
                 }
-                const float mag = std::abs(phasor);
+                const float mag = std::abs(downlink_cfo_phasor);
                 if (mag > 1e-6f)
-                    phasor /= mag;
-                tg.doppler_phasor = phasor;
+                    downlink_cfo_phasor /= mag;
             }
-            size_t ul_count = desired_ul_input;
-            if (sro_on) {
-                ul_sro_resampler.append(ul_out.data(), desired_ul_input);
-                ul_sro_resampler.produce(ul_sro_out);
-                ul_count = ul_sro_out.size();
-                if (ul_out.size() < ul_count) {
-                    ul_out.resize(ul_count);
+
+            // --- Target SNR scaling ---
+            // The clean simulated signal is scaled before AWGN, so online SNR changes
+            // leave the noise floor fixed and adjust only the effective signal level.
+            if (snr_centidb != last_logged_snr_centidb) {
+                if (snr_centidb == kSnrControlDisabled) {
+                    LOG_G_INFO_M(ChannelSim) << "[ChannelSim] target SNR scaling is off";
+                } else {
+                    LOG_G_INFO_M(ChannelSim) << "[ChannelSim] applying target SNR "
+                                             << command_value_to_snr_db(snr_centidb) << " dB";
                 }
-                std::copy(ul_sro_out.begin(), ul_sro_out.end(), ul_out.begin());
+                last_logged_snr_centidb = snr_centidb;
             }
-            // Apply reciprocal-link residual CFO on the BS-clock output. The
-            // UE publishes its logical TX carrier correction through the sim
-            // control block whenever downlink tracking retunes the uplink TX.
-            const double uplink_tx_correction_hz = ctrl.uplink_tx_freq_correction_hz();
-            const double residual_uplink_cfo_hz = initial_uplink_cfo_hz - uplink_tx_correction_hz;
-            if (!have_logged_uplink_tx_correction ||
-                std::abs(uplink_tx_correction_hz - last_logged_uplink_tx_correction_hz) > 1e-3) {
+            if (noise_on && snr_centidb != kSnrControlDisabled) {
+                const double target_snr_db = command_value_to_snr_db(snr_centidb);
+                for (size_t k = 0; k < num_channels; ++k) {
+                    (void)scale_clean_signal_to_snr(channels[k + 1], M, target_snr_db, noise_power);
+                }
+                if (enable_comm) {
+                    (void)scale_clean_signal_to_snr(comm, comm_count, target_snr_db, noise_power);
+                }
+            }
+
+            // --- AWGN ---
+            if (noise_on && rt && !gpu_noise) {
+#pragma omp parallel for num_threads(static_cast<int>(channels.size())) schedule(static)
+                for (size_t i = 0; i < channels.size(); i++) {
+                    if (i)
+                        generators[i].add(channels[i], M, noise_sigma);
+                    else if (enable_comm)
+                        generators[i].add(comm, comm_count, noise_sigma);
+                }
+            } else if (noise_on && !gpu_noise) {
+                const float sigma = static_cast<float>(noise_sigma);
+                for (size_t k = 0; k < num_channels; ++k) {
+                    noise_gen.add(channels[k + 1], M, sigma);
+                }
+                if (enable_comm) {
+                    noise_gen.add(comm, comm_count, sigma);
+                }
+            }
+
+            if (capture) {
+                if (iq_channel == 0)
+                    capture->push(comm, comm_count);
+                else
+                    capture->push(channels[iq_channel], M);
+            }
+            auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+            processing += elapsed;
+            peak_ms = std::max(peak_ms, elapsed * 1000);
+            times[measured++ % times.size()] = elapsed * 1000;
+            if (sim.pacing_enabled && fs > 0.0 && rt) {
+                // Resume after consumer pauses without issuing a multi-second burst.
+                auto deadline =
+                    pace_origin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                      std::chrono::duration<double>(double(total_produced + M) / fs));
+                if (tick - deadline > std::chrono::milliseconds(250)) {
+                    pace_origin += tick - deadline;
+                    deadline = tick;
+                }
+                std::this_thread::sleep_until(deadline);
+            } else if (sim.pacing_enabled && fs > 0.0) {
+                // Preserve the analytic model's inter-block pacing.
+                pace_origin = std::max(pace_origin, std::chrono::steady_clock::now()) +
+                              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                  std::chrono::duration<double>(double(M) / fs));
+                std::this_thread::sleep_until(pace_origin);
+            }
+
+            // --- Publish ---
+            for (size_t k = 0; k < num_channels; ++k) {
+                sens_rings[k]->push_block(channels[k + 1], M, running);
+            }
+            if (enable_comm) {
+                comm_ring.push_block(comm, comm_count, running);
+            }
+
+            // --- Uplink (UE->BS): drain UE TX for this BS-clock chunk, apply TDL + AWGN ---
+            // When SRO is enabled, the UE sample stream advances at UE/BS ratio relative
+            // to the BS clock, then the reciprocal resampler publishes rx.ul on the BS
+            // clock. The output timeline never pauses: before/after available UE TX
+            // samples the BS receives silence plus configured AWGN, matching a running
+            // radio clock instead of giving rx.ul an unrelated ring-local epoch.
+            if (enable_uplink) {
+                const size_t desired_ul_input =
+                    sro_on ? std::max<size_t>(1, static_cast<size_t>(std::ceil(static_cast<double>(M) *
+                                                                               ue_to_bs_sample_rate_ratio)))
+                           : M;
+                std::fill_n(ul_in.data(), desired_ul_input, sample_t(0.0f, 0.0f));
+
+                // Map this BS-clock interval to the corresponding UE-stream sample
+                // offset. A future UE timed start leaves a zero prefix; a late reader
+                // discards stale samples so the two streams cannot silently acquire
+                // independent time origins.
+                size_t ul_insert_offset = 0;
+                bool ul_aligned_for_read = false;
+                if (ul_tx_ring.timeline_origin_is_set()) {
+                    const int64_t ul_origin = ul_tx_ring.timeline_origin();
+                    const long double relative_ue_samples =
+                        (static_cast<long double>(chunk_start_sample + look) -
+                         static_cast<long double>(ul_origin)) *
+                        static_cast<long double>(ue_to_bs_sample_rate_ratio);
+                    if (relative_ue_samples < 0.0L) {
+                        const long double prefix = std::clamp<long double>(
+                            -relative_ue_samples, 0.0L, static_cast<long double>(desired_ul_input));
+                        ul_insert_offset = static_cast<size_t>(std::llround(prefix));
+                        ul_aligned_for_read = true;
+                    } else {
+                        const uint64_t target = static_cast<uint64_t>(std::llround(std::min<long double>(
+                            relative_ue_samples,
+                            static_cast<long double>(std::numeric_limits<int64_t>::max()))));
+                        const uint64_t consumed = ul_tx_ring.consumed();
+                        if (consumed <= target) {
+                            const uint64_t stale = target - consumed;
+                            const size_t stale_bounded = static_cast<size_t>(std::min<uint64_t>(
+                                stale, static_cast<uint64_t>(std::numeric_limits<size_t>::max())));
+                            const size_t skipped = ul_tx_ring.skip_block(stale_bounded, running, 0.0);
+                            ul_aligned_for_read = skipped == stale;
+                        } else {
+                            // Rounding at a non-zero SRO can put the consumer one
+                            // sample ahead of the ideal mapping. Keep the stream
+                            // continuous rather than attempting to un-read.
+                            ul_aligned_for_read = true;
+                        }
+                    }
+                }
+
+                if (ul_aligned_for_read && ul_insert_offset < desired_ul_input) {
+                    (void)ul_tx_ring.pop_block(ul_in.data() + ul_insert_offset,
+                                               desired_ul_input - ul_insert_offset, running, 0.0);
+                }
+
+                std::copy(ul_in.begin(), ul_in.begin() + desired_ul_input, ul_ext.begin() + ul_L + look);
+                if (rt) {
+                    cf* dst = ul_out.data();
+                    ul_engine->process(ul_ext.data(), &dst, M, total_produced, rays->previous, rays->next,
+                                       rays->start, rays->has_next ? rays->period : UINT64_MAX);
+                } else {
+                    for (size_t n = 0; n < desired_ul_input; ++n) {
+                        cf acc(0.0f, 0.0f);
+                        for (const auto& tap : ul_taps) {
+                            const size_t d = static_cast<size_t>(tap.delay_samples);
+                            acc += tap.gain * ul_ext[ul_L + n - d];
+                        }
+                        ul_out[n] = acc;
+                    }
+                    for (auto& tg : uplink_bistatic_targets) {
+                        cf phasor = tg.doppler_phasor;
+                        const size_t d = static_cast<size_t>(tg.delay_samples);
+                        for (size_t n = 0; n < desired_ul_input; ++n) {
+                            ul_out[n] += tg.gain * ul_ext[ul_L + n - d] * phasor;
+                            phasor *= tg.doppler_step;
+                        }
+                        const float mag = std::abs(phasor);
+                        if (mag > 1e-6f)
+                            phasor /= mag;
+                        tg.doppler_phasor = phasor;
+                    }
+                }
+                size_t ul_count = desired_ul_input;
+                if (sro_on) {
+                    ul_sro_resampler.append(ul_out.data(), desired_ul_input);
+                    ul_sro_resampler.produce(ul_sro_out);
+                    ul_count = ul_sro_out.size();
+                    if (ul_out.size() < ul_count) {
+                        ul_out.resize(ul_count);
+                    }
+                    std::copy(ul_sro_out.begin(), ul_sro_out.end(), ul_out.begin());
+                }
+                // Apply reciprocal-link residual CFO on the BS-clock output. The
+                // UE publishes its logical TX carrier correction through the sim
+                // control block whenever downlink tracking retunes the uplink TX.
+                const double uplink_tx_correction_hz = ctrl.uplink_tx_freq_correction_hz();
+                const double residual_uplink_cfo_hz = initial_uplink_cfo_hz - uplink_tx_correction_hz;
+                if (!have_logged_uplink_tx_correction ||
+                    std::abs(uplink_tx_correction_hz - last_logged_uplink_tx_correction_hz) > 1e-3) {
+                    LOG_G_INFO_M(ChannelSim)
+                        << "[ChannelSim] uplink TX frequency correction=" << uplink_tx_correction_hz
+                        << " Hz, residual CFO=" << residual_uplink_cfo_hz << " Hz";
+                    last_logged_uplink_tx_correction_hz = uplink_tx_correction_hz;
+                    have_logged_uplink_tx_correction = true;
+                }
+                const double uplink_cfo_dphi = (fs > 0.0) ? (kTwoPi * residual_uplink_cfo_hz / fs) : 0.0;
+                const cf uplink_cfo_step(static_cast<float>(std::cos(uplink_cfo_dphi)),
+                                         static_cast<float>(std::sin(uplink_cfo_dphi)));
+                for (size_t n = 0; n < ul_count; ++n) {
+                    ul_out[n] *= uplink_cfo_phasor;
+                    uplink_cfo_phasor *= uplink_cfo_step;
+                }
+                const float uplink_cfo_mag = std::abs(uplink_cfo_phasor);
+                if (uplink_cfo_mag > 1e-6f)
+                    uplink_cfo_phasor /= uplink_cfo_mag;
+                // NOTE: no per-chunk SNR-control scaling on the uplink — the uplink
+                // frame is zero-padded within the DL period, so chunk-wise power
+                // normalization would vary the signal level across the frame and
+                // break the BS equalization. Uplink SNR = tap gain vs AWGN.
+                if (noise_on && ul_count > 0) {
+                    noise_gen.add(ul_out.data(), ul_count, static_cast<float>(noise_sigma));
+                }
+                if (ul_count > 0) {
+                    ul_rx_ring.push_block(ul_out.data(), ul_count, running);
+                }
+                // Slide uplink history (last ul_L samples of the extended buffer).
+                std::copy(ul_ext.begin() + desired_ul_input, ul_ext.begin() + desired_ul_input + ul_L + look,
+                          ul_ext.begin());
+            }
+
+            ctrl.set_sample_index(static_cast<uint64_t>(chunk_start_sample) + M);
+            total_produced += M;
+
+            // Slide history: last L samples of ext become the new history.
+            std::copy(ext.begin() + M, ext.begin() + M + L + look, ext.begin());
+
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_log > std::chrono::seconds(2)) {
                 LOG_G_INFO_M(ChannelSim)
-                    << "[ChannelSim] uplink TX frequency correction=" << uplink_tx_correction_hz
-                    << " Hz, residual CFO=" << residual_uplink_cfo_hz << " Hz";
-                last_logged_uplink_tx_correction_hz = uplink_tx_correction_hz;
-                have_logged_uplink_tx_correction = true;
+                    << "[ChannelSim] produced " << total_produced << " samples ("
+                    << static_cast<double>(total_produced) / fs << " s of air time) interval_ratio="
+                    << double(total_produced - last_count) / fs /
+                           std::chrono::duration<double>(now - last_log).count()
+                    << " late=" << (rt ? rays->late : 0);
+                last_count = total_produced;
+                last_log = now;
             }
-            const double uplink_cfo_dphi = (fs > 0.0) ? (kTwoPi * residual_uplink_cfo_hz / fs) : 0.0;
-            const cf uplink_cfo_step(static_cast<float>(std::cos(uplink_cfo_dphi)),
-                                     static_cast<float>(std::sin(uplink_cfo_dphi)));
-            for (size_t n = 0; n < ul_count; ++n) {
-                ul_out[n] *= uplink_cfo_phasor;
-                uplink_cfo_phasor *= uplink_cfo_step;
-            }
-            const float uplink_cfo_mag = std::abs(uplink_cfo_phasor);
-            if (uplink_cfo_mag > 1e-6f)
-                uplink_cfo_phasor /= uplink_cfo_mag;
-            // NOTE: no per-chunk SNR-control scaling on the uplink — the uplink
-            // frame is zero-padded within the DL period, so chunk-wise power
-            // normalization would vary the signal level across the frame and
-            // break the BS equalization. Uplink SNR = tap gain vs AWGN.
-            if (noise_on && ul_count > 0) {
-                noise_gen.add(ul_out.data(), ul_count, static_cast<float>(noise_sigma));
-            }
-            if (ul_count > 0) {
-                ul_rx_ring.push_block(ul_out.data(), ul_count, running);
-            }
-            // Slide uplink history (last ul_L samples of the extended buffer).
-            std::copy(ul_ext.begin() + desired_ul_input, ul_ext.begin() + desired_ul_input + ul_L,
-                      ul_ext.begin());
         }
 
-        ctrl.set_sample_index(static_cast<uint64_t>(chunk_start_sample) + M);
-        total_produced += M;
-
-        // Slide history: last L samples of ext become the new history.
-        std::copy(ext.begin() + M, ext.begin() + M + L, ext.begin());
-
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_log > std::chrono::seconds(2)) {
-            LOG_G_INFO_M(ChannelSim) << "[ChannelSim] produced " << total_produced << " samples ("
-                                     << static_cast<double>(total_produced) / fs << " s of air time)";
-            last_log = now;
-        }
+    } catch (const std::exception& e) {
+        LOG_G_ERROR_M(ChannelSim) << e.what();
+        failed = true;
     }
-
+    if (capture && !capture->finish()) {
+        LOG_G_ERROR_M(ChannelSim) << "IQ write failed";
+        failed = true;
+    }
+    if (measured) {
+        const size_t n = std::min(times.size(), measured);
+        std::sort(times.begin(), times.begin() + n);
+        LOG_G_INFO_M(ChannelSim) << "[ChannelSim] compute_s=" << processing
+                                 << " p99_ms=" << times[n * 99 / 100] << " peak_ms=" << peak_ms
+                                 << " late=" << (rt ? rays->late : 0);
+    }
     LOG_G_INFO_M(ChannelSim) << "[ChannelSim] Stopping. Cleaning up shared memory.";
     if (control_handler) {
         control_handler->stop();
@@ -977,5 +1189,8 @@ int main(int argc, char** argv) {
         ul_rx_ring.unlink();
     }
     ctrl.unlink();
-    return 0;
+    return failed ? 1 : 0;
+} catch (const std::exception& e) {
+    std::cerr << "ChannelSimulator: " << e.what() << std::endl;
+    return 1;
 }

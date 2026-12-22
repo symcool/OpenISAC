@@ -10,7 +10,7 @@
 //   - SimBackend  (include/SimBackend.hpp, src/SimBackend.cpp) — shared-memory
 //                  channel simulator, ZERO dependency on UHD.
 //   - Xr1710gBackend — receive-only consumer of an external host IQ stream.
-// A new backend is an IDevice/I*Stream implementation plus one branch in
+// A new backend is an IDevice/I*Stream implementation registered with
 // make_device(). Engines never name a concrete backend or a uhd:: symbol; they
 // hold IDevicePtr / I*StreamPtr and query supports(Capability) where behavior
 // differs between backends.
@@ -20,6 +20,7 @@
 #include <string>
 
 #include "RadioTypes.hpp"
+#include "ThreadScheduling.hpp"
 #include "Xr1710gConfig.hpp"
 
 namespace radio {
@@ -102,6 +103,8 @@ enum class Capability {
     PpsTimeSync,      // supports PPS-based multi-device time alignment
 };
 
+struct PpsTimeAlignmentTarget;
+
 class IDevice {
 public:
     virtual ~IDevice() = default;
@@ -116,6 +119,11 @@ public:
     virtual void set_time_next_pps(const TimeSpec& /*t*/) {}
     virtual TimeSpec time_last_pps() const { return TimeSpec(0.0); }
     virtual double master_clock_rate() const = 0;
+
+    /** @brief Apply optional backend group timing before streaming, with the TX device first.
+     * @return true if the backend established group time, false to use the common PPS path.
+     */
+    virtual bool synchronize_group(const std::vector<PpsTimeAlignmentTarget>&) { return false; }
 
     // Rates / bandwidth.
     virtual void set_tx_rate(double /*rate*/) {}
@@ -183,12 +191,6 @@ struct DeviceConfig {
 // (pointer identity preserved). XR1710G consumers have independent read cursors.
 // Throws on backend errors / clock-source conflict.
 IDevicePtr make_device(const DeviceConfig& cfg);
-
-// RT-thread priority helper (wraps uhd::set_thread_priority_safe). Declared here
-// so engines stay UHD-free; defined in src/UhdBackend.cpp, linked into every target.
-// Defaults mirror uhd::set_thread_priority_safe (priority 0.5, realtime on) so a
-// bare set_thread_priority() preserves the previous RT-scheduling behavior.
-void set_thread_priority(float priority = 0.5f, bool realtime = true);
 
 } // namespace radio
 

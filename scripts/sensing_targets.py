@@ -19,6 +19,7 @@ class OsCfarParams:
     rank_percent: float = 75.0
     suppress_doppler: int = 2
     suppress_range: int = 2
+    peaks_only: bool = False
 
 
 def run_os_cfar_2d(
@@ -94,6 +95,13 @@ def run_os_cfar_2d(
         hi = min(active_rows, center_row_local + dc_excl + 1)
         candidate_valid[lo:hi, :] = False
 
+    if params.peaks_only:
+        # The training data stays intact. Only test resolved local maxima.
+        from scipy.ndimage import maximum_filter
+
+        candidate_valid &= active_rd >= min_power_db
+        candidate_valid &= active_rd == maximum_filter(active_rd, size=3, mode="nearest")
+
     if not np.any(candidate_valid):
         stats = dict(empty_stats)
         stats.update(
@@ -143,8 +151,11 @@ def run_os_cfar_2d(
             continue
 
         cut_db = float(active_rd[local_row, local_col])
-        if not np.isfinite(cut_db) or cut_db < min_power_db:
+        if not np.isfinite(cut_db):
             continue
+        # Candidates are sorted strongest first, so all remaining cells also fail.
+        if cut_db < min_power_db:
+            break
 
         row = row_start + local_row
         col = col_start + local_col

@@ -66,6 +66,12 @@ common:
       kind: string
       default: oisac_sim
       optional: true
+    - key: channel_model
+      comment: ChannelSimulator propagation model. Use the RT preset for scene and recording settings.
+      kind: string
+      default: analytic
+      options: [analytic, sionna_rt, replay]
+      optional: true
     - key: enable_comm_rx
       comment: Produce the communication RX path for UE
       kind: bool
@@ -599,10 +605,10 @@ common:
   - type: scalar
     key: code_mode
     kind: string
-    comment: Payload LDPC mother code. Match both endpoints.
+    comment: Match both endpoints. nr_bg2 requires QPSK, rate 1/2 and no payload outer code.
     default: short
     optional: true
-    options: [short, long]
+    options: [short, long, nr_bg2]
   - type: scalar
     key: long_info_bits
     kind: int
@@ -621,6 +627,10 @@ common:
     default: none
     optional: true
     options: [none, bch2_crc24, bch4_crc24]
+    enabled_if:
+      any:
+      - {key: code_mode, default: short, value: short}
+      - {key: code_mode, default: short, value: long}
   - type: scalar
     key: code_rate
     kind: string

@@ -23,15 +23,14 @@ If your goal is "idea -> OTA experiment" with a minimal and readable codebase, t
 
 ## Highlights
 
-- Real-time OFDM communication plus monostatic and bistatic sensing
-- Configurable BPSK, QPSK, 8PSK, 16QAM, 32QAM and 64QAM payload modulation for both link directions
-- Short LDPC at rates 1/2 (default), 2/3 and 3/4. Uplink and downlink also support 16,200-bit long LDPC and optional BCH correction with CRC-24.
-- Over-the-air synchronization support for bistatic experiments
-- Optional [LoS phase reference](https://openisac.zzw123app.top/docs/reference/ue-yaml/#los-phase-reference) improves sensing with less stable clocks; requires LoS between transmitter and receiver and no relative motion between them (YAML option, restart required).
-- C++ backend for the radio path and Python frontend tools for visualization
-- Docker deployment with host networking and UHD 4.11; configured USRPs use UHD's device-specific image updates by default, with terminal warnings for MPM version mismatches
-- YAML-based runtime configuration with sample presets for X310/B210, adaptable to other UHD-supported USRPs
-- Included utilities for CPU isolation, plotting, web-based config editing, and process control
+- **Real-time OFDM communication**, **monostatic sensing at the BS**, and **bistatic sensing at the UE**
+- **[eRTM bidirectional timing](https://openisac.zzw123app.top/docs/signal-processing/bistatic-sensing/#ertm-bidirectional-timing-option-1)** uses channel reciprocity to correct timing offsets and estimate absolute propagation delays even without line of sight
+- **TDD and FDD** for two-way data transmission
+- **BPSK, QPSK, 8PSK, 16QAM, 32QAM, and 64QAM** on both uplink and downlink, with multiple LDPC code rates
+- **Multichannel array sensing** for angle-of-arrival (AoA) estimation from phase differences across receive elements
+- **Live delay–Doppler and micro-Doppler spectra** to observe target motion and moving parts such as rotors
+- Support for **USRP X310, B210**, other UHD radios, and **OmniCore SDR**, plus **XR1710G** as a UE downlink receiver
+- **Sionna RT ray tracing** with channel recording and replay for urban drone and road traffic scenarios
 
 ## At a Glance
 
@@ -49,7 +48,7 @@ If your goal is "idea -> OTA experiment" with a minimal and readable codebase, t
 - [Docker deployment](https://openisac.zzw123app.top/docs/getting-started/docker/)
 - First end-to-end run: [First OTA Run](https://openisac.zzw123app.top/docs/getting-started/first-ota-run/)
 - Runtime configuration: [BS YAML Reference](https://openisac.zzw123app.top/docs/reference/bs-yaml/) and [UE YAML Reference](https://openisac.zzw123app.top/docs/reference/ue-yaml/)
-- USRP-free simulation: [Channel Simulator](https://openisac.zzw123app.top/docs/tools-workflows/channel-simulator/)
+- USRP-free simulation: [Channel Simulator](https://openisac.zzw123app.top/docs/simulation/channel-simulator/) · [Sionna RT Simulation](https://openisac.zzw123app.top/docs/simulation/sionna-rt/)
 - Web control UI: [Web Config Console](https://openisac.zzw123app.top/docs/tools-workflows/web-config-console/)
 - Recent updates: [Changelog](CHANGELOG.md)
 

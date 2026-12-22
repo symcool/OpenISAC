@@ -1,6 +1,6 @@
 #include "OmniSdrBackend.hpp"
 
-#ifdef OPENISAC_HAS_OCH
+#include "PpsTimeAlignment.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -908,7 +908,7 @@ public:
         return std::make_shared<OmniTx>(_dev, args);
     }
 
-    Board& board() const { return *_dev; }
+    bool synchronize_group(const std::vector<PpsTimeAlignmentTarget>& targets) override;
 
 private:
     void set_time(const TimeSpec& t, bool pps) {
@@ -976,19 +976,13 @@ private:
     std::weak_ptr<DualRx> _dual;
 };
 
-} // namespace
-
-IDevicePtr make_omnisdr_device(const DeviceConfig& cfg) {
-    return std::make_shared<OmniDevice>(cfg);
-}
-
-bool synchronize_omnisdr_group(const std::vector<PpsTimeAlignmentTarget>& targets) {
+bool OmniDevice::synchronize_group(const std::vector<PpsTimeAlignmentTarget>& targets) {
     if (targets.empty())
         return false;
-    auto& master = dynamic_cast<OmniDevice&>(*targets.front().device).board();
+    auto& master = *_dev;
     std::vector<och_device*> handles;
     for (const auto& entry : targets) {
-        auto& board = dynamic_cast<OmniDevice&>(*entry.device).board();
+        auto& board = *dynamic_cast<OmniDevice&>(*entry.device)._dev;
         if (&board != &master && board.sync_mode)
             throw std::invalid_argument("Specify OmniCore SDR sync_mode only on the BS TX board");
         handles.push_back(board.handle.get());
@@ -1005,12 +999,10 @@ bool synchronize_omnisdr_group(const std::vector<PpsTimeAlignmentTarget>& target
     check(och_multi_sync(handles.data(), handles.size(), &args, nullptr), "multi-board synchronization");
     return true;
 }
+} // namespace
+
+IDevicePtr make_omnisdr_device(const DeviceConfig& cfg) {
+    return std::make_shared<OmniDevice>(cfg);
+}
+
 } // namespace radio
-#else
-radio::IDevicePtr radio::make_omnisdr_device(const DeviceConfig&) {
-    throw std::runtime_error("OmniCore SDR backend unavailable: install OmniCore Host and rebuild OpenISAC");
-}
-bool radio::synchronize_omnisdr_group(const std::vector<PpsTimeAlignmentTarget>&) {
-    throw std::runtime_error("OmniCore SDR backend unavailable");
-}
-#endif

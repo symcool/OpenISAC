@@ -35,5 +35,6 @@ Start with [hardware setup](/docs/getting-started/hardware/) and [installation](
 | :--- | :--- | :--- | :--- |
 | Run the BS side | `BS` | `config/BS_X310.yaml` or `config/BS_B210.yaml` | `plot_sensing_fast.py` |
 | Run the UE side | `UE` | `config/UE_X310.yaml` or `config/UE_B210.yaml` | `plot_bi_sensing_fast.py` |
-| Run without USRPs | `ChannelSimulator`, `BS`, `UE` | `config/BS_Sim.yaml` and `config/UE_Sim.yaml` | See [Channel Simulator](./tools-workflows/channel-simulator/) |
+| Run without USRPs | `ChannelSimulator`, `BS`, `UE` | `config/BS_Sim.yaml` and `config/UE_Sim.yaml` | See [Channel Simulator](/docs/simulation/channel-simulator/) |
+| Simulate drones and road traffic | `scripts/raytrace/dashboard.py` | `config/BS_Sim_RT.yaml` and `config/UE_Sim_RT.yaml` | Scene window and sensing viewers; see [Sionna RT Simulation](/docs/simulation/sionna-rt/) |
 | Tune parameters from a browser | `scripts/config_web_editor.py` | Reads `build/BS.yaml` and `build/UE.yaml` | Browser at `http://<host>:8765` |

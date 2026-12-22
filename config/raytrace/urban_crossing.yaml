@@ -1,0 +1,20 @@
+# North-south traffic crossing the BS-UE baseline at the junction.
+view: xy
+bs: [8, 0, 4]
+mono_rx: [8, 0.2, 4]
+array_axis: [0, 1, 0]
+ue:
+  position: [74, 0, 2]
+objects:
+  outbound:
+    position: [53.2, -32, 1.1]
+    velocity: [0, 8, 0]
+    leg_seconds: 8
+    heading_offset_deg: 180
+    scattering: van_rcs.yaml
+  inbound:
+    position: [46.8, 32, 1.1]
+    velocity: [0, -6.4, 0]
+    leg_seconds: 10
+    heading_offset_deg: 180
+    scattering: van_rcs.yaml

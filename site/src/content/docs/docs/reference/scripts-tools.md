@@ -21,6 +21,14 @@ python3 scripts/plot_bi_sensing_fast.py
 
 If a window opens without data, check the sensing-output switch, IP/port settings, and backend logs before restarting the viewer.
 
+## Sionna RT simulation
+
+These scripts use the dependencies in `scripts/raytrace/requirements.txt` (plus `PyQt6`, `pyqtgraph`, and `PyOpenGL` for the scene window). See [Sionna RT Simulation](/docs/simulation/sionna-rt/) for environment setup, recording, and replay.
+
+- `scripts/raytrace/dashboard.py` opens the scene window, loads [custom scenes and arrays](/docs/simulation/sionna-scenes/), and controls target motion.
+- `scripts/raytrace/run.py` starts the BS, UE, and channel simulator from a terminal.
+- `scripts/raytrace/build_rcs.py` [generates bistatic RCS tables](/docs/simulation/sionna-rcs/) from triangular PLY meshes.
+
 ## OCXO debug
 
 ```bash

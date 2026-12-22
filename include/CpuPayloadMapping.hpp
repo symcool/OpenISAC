@@ -2,6 +2,7 @@
 #define CPU_PAYLOAD_MAPPING_HPP
 
 #include "LDPCCodec.hpp"
+#include "NrBg2.hpp"
 #include "OFDMCore.hpp"
 #include "PayloadOuterCode.hpp"
 
@@ -13,7 +14,9 @@ public:
           _scrambler(profile.version() == 1 ? LdpcPacketFraming::scrambler_bits(mod)
                                             : profile.wire_bits(LdpcPacketFraming::max_payload_bytes(), 1008),
                      0x5a) {
-        if (!profile.long_code)
+        if (profile.nr_bg2 && !mod.is_qpsk())
+            throw std::invalid_argument("NR BG2 requires QPSK");
+        if (!profile.packet_mapping())
             _short_interleaver = std::make_unique<BitBlockInterleaver>(1008, 21);
     }
     const LdpcProfile profile;
@@ -26,6 +29,21 @@ public:
     /** @brief Map a complete set of padded LDPC words to the packet's modulation symbols. */
     void map(size_t len, LDPCCodec::AlignedIntVector& bits, LDPCCodec::AlignedIntVector& work,
              LDPCCodec::AlignedIntVector& symbols) const {
+        if (profile.nr_bg2) {
+            const size_t count = profile.blocks(len);
+            if (bits.size() != count * profile.mother_bits())
+                throw std::invalid_argument("Incomplete NR BG2 word");
+            work.resize(count * LdpcProfile::kNrBits);
+            for (size_t w = 0; w < count; ++w) {
+#pragma omp simd
+                for (size_t j = 0; j < LdpcProfile::kNrBits; ++j)
+                    work[w * LdpcProfile::kNrBits + j] =
+                        bits[w * LdpcProfile::kNrRetainedBits + nr_bg2::index(j)];
+            }
+            _scrambler.scramble(work);
+            LDPCCodec::pack_bits_qpsk(work, symbols);
+            return;
+        }
         if (!profile.long_code) {
             _scrambler.scramble(bits);
             _short_interleaver->interleave_inplace(bits, work);
@@ -52,6 +70,20 @@ public:
     template <class Soft>
     void demap(size_t len, const typename Soft::value_type* iq, float scale, Soft& output, Soft& work) const {
         const size_t wire = profile.wire_bits(len, rate.code_bits());
+        if (profile.nr_bg2) {
+            work.assign(iq, iq + wire);
+            _scrambler.soft_descramble(work);
+            const size_t count = profile.blocks(len);
+            output.assign(count * LdpcProfile::kNrRetainedBits, 0);
+            for (size_t w = 0; w < count; ++w) {
+                auto* word = output.data() + w * LdpcProfile::kNrRetainedBits;
+                std::fill_n(word + 512, 128, 1000);
+#pragma omp simd
+                for (size_t j = 0; j < LdpcProfile::kNrBits; ++j)
+                    word[nr_bg2::index(j)] = work[w * LdpcProfile::kNrBits + j];
+            }
+            return;
+        }
         if (!profile.long_code) {
             output.resize(wire);
             mod.demap_scaled_pairs(iq, wire, scale, output.data(), rate.code_bits());

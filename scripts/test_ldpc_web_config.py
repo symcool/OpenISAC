@@ -46,6 +46,7 @@ class LdpcWebConfigTest(unittest.TestCase):
             path = self.build_dir / f"{role.upper()}.yaml"
             for values in (
                 {"code_mode": "unknown"},
+                {"code_mode": "nr_bg2", "scheme": "16QAM"},
                 {"long_info_bits": 16200},
                 {"outer_code": "crc_only"},
                 {"code_rate": "0.75"},
@@ -86,6 +87,15 @@ class LdpcWebConfigTest(unittest.TestCase):
             self.assertEqual(saved["ldpc"]["long_info_bits"], 13320)
             self.assertEqual(saved["ldpc"]["outer_code"], "bch4_crc24")
             self.assertEqual(saved["ldpc"]["code_mode"], "long")
+
+    def test_nr_bg2(self) -> None:
+        for role in ("bs", "ue"):
+            self.app.save_config(role, {"scalars": {"code_rate": "3/4", "outer_code": "bch4_crc24"}})
+            self.app.save_config(role, {"scalars": {"code_mode": "nr_bg2", "scheme": "QPSK"}})
+            saved = yaml.safe_load((self.build_dir / f"{role.upper()}.yaml").read_text())
+            self.assertEqual(saved["ldpc"]["code_mode"], "nr_bg2")
+            for key in ("code_rate", "outer_code", "long_info_bits"):
+                self.assertNotIn(key, saved["ldpc"])
 
     def test_code_rates(self) -> None:
         for role in ("bs", "ue"):

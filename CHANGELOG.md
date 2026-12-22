@@ -8,6 +8,13 @@
 - Date: `2026-04-02 22:59:43 +08:00`
 - Subject: `Improve overflow/underflow recovery, add macOS support, benchmark scripts, and configurable data resource blocks`
 
+## 2026-12-23 - Sionna RT 信道仿真与 NR BG2 载荷编码
+
+- 新增 Sionna RT 在线射线追踪、运动控制及 HDF5 信道录制与回放。可在同一台电脑上运行 BS、UE 和信道仿真器，同步观察通信、单站与双站感知结果。支持仅编译 SIM 后端。
+- 提供城市无人机、道路会车和路口横穿场景。支持从 PLY 生成双站 RCS 表、导入水平角度数据，并模拟散射中心遮挡、旋翼与车轮微动。
+- 新增 `ldpc.code_mode: nr_bg2`，上下行载荷均可使用 QPSK、码率 `1/2` 和 `outer_code: none`。每个码块承载 64 字节。BS 和 UE 的 YAML 及网页配置台均支持选择该模式。
+- 中英文文档新增“仿真”目录，包含信道配置、场景自定义和双站 RCS 生成指南。
+
 ## 2026-12-11 - OmniCore SDR 双通道收发
 
 原生 OCH 后端支持双通道定时发射和接收，可按缓冲区顺序选择 TX1/TX2、RX1/RX2。收发位宽可选择 12 位打包或 8 位，8 位使用两发两收的 USB 格式。两个独立接收任务可在启动时自动合并所需通道。

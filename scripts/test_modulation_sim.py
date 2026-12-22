@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import resource
 import signal
 import socket
 import struct
@@ -36,7 +37,7 @@ def main() -> None:
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     parser.add_argument("--cpu-precision", choices=("q16", "float32"), default="q16")
     parser.add_argument("--code-rate", choices=("1/2", "2/3", "3/4"), default="1/2")
-    parser.add_argument("--code-mode", choices=("short", "long"), default="short")
+    parser.add_argument("--code-mode", choices=("short", "long", "nr_bg2"), default="short")
     parser.add_argument("--long-info-bits", type=int, choices=(13320, 14400), default=14400)
     parser.add_argument("--outer-code", choices=("none", "bch2_crc24", "bch4_crc24"), default="none")
     parser.add_argument("--direction", choices=("downlink", "uplink"), default="downlink")
@@ -51,6 +52,17 @@ def main() -> None:
     args = parser.parse_args()
     if not 8 <= args.payload_bytes <= 65507 or args.packets < 1:
         parser.error("payload bytes must be 8..65507 and packets must be positive")
+    if args.code_mode == "nr_bg2":
+        if args.modes == MODES:
+            args.modes = ["QPSK"]
+        if args.modes != ["QPSK"] or args.code_rate != "1/2" or args.outer_code != "none":
+            parser.error("nr_bg2 requires QPSK, rate 1/2 and outer code none")
+    # The simulator needs no page locking. A small, nonzero limit can allow
+    # MCL_FUTURE initially, then prevent ZeroMQ from creating its threads.
+    # Change only this test process and its children, preserving the hard limit.
+    soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+    if soft != resource.RLIM_INFINITY:
+        resource.setrlimit(resource.RLIMIT_MEMLOCK, (0, hard))
     build = args.build_dir.resolve()
     for binary in ("ChannelSimulator", args.bs, args.ue):
         if not (build / binary).is_file():

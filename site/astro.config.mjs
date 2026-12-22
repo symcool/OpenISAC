@@ -119,14 +119,35 @@ const sidebar = [
     ],
   },
   {
-    label: "Tools and Workflows",
-    translations: { "zh-CN": "工具与工作流" },
+    label: "Simulation",
+    translations: { "zh-CN": "仿真" },
     items: [
       {
         label: "Channel Simulator",
         translations: { "zh-CN": "信道仿真器" },
-        link: "/docs/tools-workflows/channel-simulator/",
+        link: "/docs/simulation/channel-simulator/",
       },
+      {
+        label: "Sionna RT Simulation",
+        translations: { "zh-CN": "Sionna RT 信道仿真" },
+        link: "/docs/simulation/sionna-rt/",
+      },
+      {
+        label: "Custom Scenes and Target Motion",
+        translations: { "zh-CN": "自定义场景与目标运动" },
+        link: "/docs/simulation/sionna-scenes/",
+      },
+      {
+        label: "Generating and Using Bistatic RCS Tables",
+        translations: { "zh-CN": "生成与使用双站 RCS 表" },
+        link: "/docs/simulation/sionna-rcs/",
+      },
+    ],
+  },
+  {
+    label: "Tools and Workflows",
+    translations: { "zh-CN": "工具与工作流" },
+    items: [
       {
         label: "Running on OmniCore SDR",
         translations: { "zh-CN": "在 OmniCore SDR 上运行" },
@@ -201,6 +222,10 @@ const sidebar = [
 export default defineConfig({
   site,
   base,
+  redirects: {
+    "/docs/tools-workflows/channel-simulator/": "/docs/simulation/channel-simulator/",
+    "/zh-cn/docs/tools-workflows/channel-simulator/": "/zh-cn/docs/simulation/channel-simulator/",
+  },
   build: {
     format: "directory",
   },

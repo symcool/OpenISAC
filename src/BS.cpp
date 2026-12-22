@@ -1,4 +1,3 @@
-#include <uhd/utils/safe_main.hpp> // UHD_SAFE_MAIN entry macro only
 #include <fftw3.h>
 #include <iostream>
 #include <vector>
@@ -3059,7 +3058,7 @@ void signal_handler(int) {
     stop_signal.store(true);
 }
 
-int UHD_SAFE_MAIN(int argc, char*[]) {
+int openisac_main(int argc, char*[]) {
     async_logger::AsyncLoggerGuard async_logger_guard;
     std::signal(SIGINT, &signal_handler);
 #if defined(__linux__)

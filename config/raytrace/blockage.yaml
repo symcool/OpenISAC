@@ -1,0 +1,11 @@
+# Cartesian metres, seconds and m/s. Car is a metallic delivery van.
+bs: [0, 0, 1.1]
+mono_rx: [0, 0.20, 1.1]
+array_axis: [0, 1, 0]
+ue:
+  position: [12, 0.55, 1.1]
+  velocity: [0, 0, 0]
+objects:
+  car:
+    position: [6, -5, 1.1]
+    velocity: [0, 1, 0]

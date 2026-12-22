@@ -1,0 +1,29 @@
+# Vehicle coordinates in metres, front along -X, axles along Y.
+rcs_grid: vehicle-vv.npz
+centres:
+  - {name: grille, offset_m: [-2.02, 0, -0.2], normal: [-1, 0, 0], lobe_m2: 9, half_power_deg: 11, floor_m2: 0.18}
+  - {name: windshield, offset_m: [-1.4, 0, 0.6], normal: [-0.8, 0, 0.6], lobe_m2: 4, half_power_deg: 12, phase_deg: 70}
+  - {name: tailgate, offset_m: [1.93, 0, 0.3], normal: [1, 0, 0], lobe_m2: 16, half_power_deg: 8, floor_m2: 0.22, phase_deg: 30}
+  - {name: upper, offset_m: [0.6, 0, 1.07], normal: [0, 0, 1], lobe_m2: 14, half_power_deg: 14, floor_m2: 0.08}
+  - {name: right, offset_m: [0.2, 0.97, 0.13], normal: [0, 1, 0], lobe_m2: 24, half_power_deg: 7, floor_m2: 0.1}
+  - {name: left, offset_m: [0.2, -0.97, 0.13], normal: [0, -1, 0], lobe_m2: 24, half_power_deg: 7, floor_m2: 0.1}
+  - {name: bumper_fr, offset_m: [-1.94, 0.8, -0.45], normal: [-1, 1, 0], lobe_m2: 2.5, half_power_deg: 23, floor_m2: 0.1}
+  - {name: bumper_fl, offset_m: [-1.94, -0.8, -0.45], normal: [-1, -1, 0], lobe_m2: 2.5, half_power_deg: 23, floor_m2: 0.1}
+  - {name: bumper_rr, offset_m: [1.94, 0.8, -0.45], normal: [1, 1, 0], lobe_m2: 3, half_power_deg: 20, floor_m2: 0.1}
+  - {name: bumper_rl, offset_m: [1.94, -0.8, -0.45], normal: [1, -1, 0], lobe_m2: 3, half_power_deg: 20, floor_m2: 0.1}
+  - name: wheel_fr
+    offset_m: [-1.26, 1.07, -0.678]
+    floor_m2: 0.065
+    spin: &rim {plane: xz, radius_m: 0.422, blades: 4, orders: 2, phase_deg: 8}
+  - name: wheel_fl
+    offset_m: [-1.26, -1.07, -0.678]
+    floor_m2: 0.065
+    spin: {<<: *rim, phase_deg: 31}
+  - name: wheel_rr
+    offset_m: [1.27, 1.07, -0.678]
+    floor_m2: 0.065
+    spin: {<<: *rim, phase_deg: 56}
+  - name: wheel_rl
+    offset_m: [1.27, -1.07, -0.678]
+    floor_m2: 0.065
+    spin: {<<: *rim, phase_deg: 74}

@@ -1,0 +1,14 @@
+<scene version="3.0.0">
+    <bsdf type="itu-radio-material" id="metal">
+        <string name="type" value="metal"/>
+        <float name="thickness" value="0.003"/>
+    </bsdf>
+    <shape type="ply" id="mesh-drone">
+        <string name="filename" value="drone.ply"/>
+        <boolean name="face_normals" value="true"/>
+        <transform name="to_world">
+            <translate x="21" y="-9.5" z="12"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+</scene>

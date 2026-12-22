@@ -2552,9 +2552,11 @@ function renderUplinkMappingRows(field) {
 }
 
 function renderSimulationMappingRows(field) {
+  const model = field.scalar_fields?.find((item) => item.key === "channel_model");
+  const rays = model && ["sionna_rt", "replay"].includes(fieldValueFromRecord(model));
   const fragment = document.createDocumentFragment();
   for (const sub of field.scalar_fields || []) {
-    if (shouldHideStructuredScalar(field, sub)) continue;
+    if ((rays && sub.key === "steering_override_file") || shouldHideStructuredScalar(field, sub)) continue;
     const row = document.createElement("div");
     row.className = "kv-row";
     row.innerHTML = `
@@ -2565,14 +2567,14 @@ function renderSimulationMappingRows(field) {
           <div class="value-col"></div>
         `;
     renderScalarControl(row.querySelector(".value-col"), sub, (changedField) => {
-      if (changedField.key === "snr_control_enable") {
+      if (["snr_control_enable", "channel_model"].includes(changedField.key)) {
         renderSections();
       }
     });
     fragment.appendChild(row);
   }
 
-  for (const listField of field.list_fields || []) {
+  for (const listField of rays ? [] : field.list_fields || []) {
     listField.items = Array.isArray(listField.items) ? listField.items : [];
     const row = document.createElement("div");
     row.className = "kv-row";
@@ -2651,13 +2653,13 @@ function renderSimulationMappingRows(field) {
     fragment.appendChild(row);
   }
 
-  if (field.extra_text) {
+  if (rays || field.extra_text) {
     const row = document.createElement("div");
     row.className = "kv-row";
     row.innerHTML = `
           <div class="key-col">
             <code>simulation.extra</code>
-            <div class="hint">Additional simulation keys not represented above.</div>
+            <div class="hint">${rays ? "Scene, channel_engine and recording settings in YAML. Start with BS_Sim_RT.yaml." : "Additional simulation keys not represented above."}</div>
           </div>
           <div class="value-col"></div>
         `;

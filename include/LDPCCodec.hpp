@@ -36,7 +36,8 @@ public:
         // AlignedShortVector decode_frame overload can be used. The float decoder
         // is always built; the float decode path is unaffected.
         bool fixed_point = false;
-        int long_info_bits = 0; ///< Zero selects the original alist codec.
+        int long_info_bits = 0;
+        bool nr_bg2 = false; ///< Fixed BG2/Z64, 64 payload bytes per word.
     };
 
     enum class Usage { EncodeAndDecode, EncodeOnly };
@@ -55,6 +56,8 @@ public:
 
     /** @brief Number of codewords per AFF3CT decode call for the requested LLR precision. */
     size_t decode_batch_size(bool fixed_point) const;
+    /** @brief Check the most recent BG2 syndromes for a range of packet words. */
+    bool words_valid(size_t first, size_t count) const;
     size_t get_K() const;
     size_t get_N() const;
 

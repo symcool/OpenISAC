@@ -1,4 +1,4 @@
-#include "OmniSdrBackend.hpp"
+#include "PpsTimeAlignment.hpp"
 #include "SensingChannel.hpp"
 
 #include <algorithm>
@@ -1723,7 +1723,7 @@ void SensingChannel::initialize_rx_and_sync(
         }
     };
 
-    if (cfg.radio.radio_backend == "omnisdr" && radio::synchronize_omnisdr_group(sync_devices))
+    if (tx_device && tx_device->synchronize_group(sync_devices))
         return;
     const bool align_time_to_pps = radio::clock_source_enables_pps_alignment(tx_clock_source);
     const bool pps_capable = tx_device && tx_device->supports(radio::Capability::PpsTimeSync);

@@ -1,0 +1,281 @@
+<scene version="3.0.0">
+    <bsdf type="itu-radio-material" id="concrete">
+        <string name="type" value="concrete"/>
+        <float name="thickness" value="0.25"/>
+    </bsdf>
+    <bsdf type="itu-radio-material" id="metal">
+        <string name="type" value="metal"/>
+        <float name="thickness" value="0.01"/>
+    </bsdf>
+    <bsdf type="itu-radio-material" id="glass">
+        <string name="type" value="glass"/>
+        <float name="thickness" value="0.025"/>
+    </bsdf>
+    <shape type="cube" id="mesh-ground">
+        <transform name="to_world">
+            <scale x="87" y="82" z="0.2"/>
+            <translate x="51" y="0" z="-0.2"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-north0">
+        <transform name="to_world">
+            <scale x="10" y="10" z="14"/>
+            <translate x="-14" y="21" z="14"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-north1">
+        <transform name="to_world">
+            <scale x="8.5" y="8" z="16.5"/>
+            <translate x="8.5" y="19" z="16.5"/>
+        </transform>
+        <ref id="glass" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACnorth1">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="6.5" y="16.5" z="33.85"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-north2">
+        <transform name="to_world">
+            <scale x="9.5" y="13.5" z="23.5"/>
+            <translate x="30.5" y="24.5" z="23.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACnorth2">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="27.5" y="16.5" z="47.85"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-north3">
+        <transform name="to_world">
+            <scale x="10.5" y="11.5" z="6.5"/>
+            <translate x="70.5" y="22.5" z="6.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACnorth3">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="66.5" y="16.5" z="13.85"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-north4">
+        <transform name="to_world">
+            <scale x="8" y="8" z="17.5"/>
+            <translate x="93" y="19" z="17.5"/>
+        </transform>
+        <ref id="glass" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACnorth4">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="91.5" y="16.5" z="35.85"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-north5">
+        <transform name="to_world">
+            <scale x="11" y="15" z="12.5"/>
+            <translate x="116" y="26" z="12.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementnorth0">
+        <transform name="to_world">
+            <scale x="14" y="1.475" z="0.08"/>
+            <translate x="6" y="9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementnorth1">
+        <transform name="to_world">
+            <scale x="8.5" y="1.475" z="0.08"/>
+            <translate x="31.5" y="9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementnorth2">
+        <transform name="to_world">
+            <scale x="13.5" y="1.475" z="0.08"/>
+            <translate x="73.5" y="9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementnorth3">
+        <transform name="to_world">
+            <scale x="13.5" y="1.475" z="0.08"/>
+            <translate x="104.5" y="9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towernorth0">
+        <transform name="to_world">
+            <scale x="13.5" y="10.5" z="24.5"/>
+            <translate x="-1.5" y="54.5" z="24.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towernorth1">
+        <transform name="to_world">
+            <scale x="11.5" y="10.5" z="30.5"/>
+            <translate x="27.5" y="54.5" z="30.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towernorth2">
+        <transform name="to_world">
+            <scale x="7.5" y="10.5" z="17"/>
+            <translate x="68.5" y="54.5" z="17"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towernorth3">
+        <transform name="to_world">
+            <scale x="13.5" y="10.5" z="20.5"/>
+            <translate x="95.5" y="54.5" z="20.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-south0">
+        <transform name="to_world">
+            <scale x="10" y="10" z="11.3"/>
+            <translate x="-14" y="-21" z="11.3"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-south1">
+        <transform name="to_world">
+            <scale x="8.5" y="8" z="13.05"/>
+            <translate x="8.5" y="-19" z="13.05"/>
+        </transform>
+        <ref id="glass" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACsouth1">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="6.5" y="-21.5" z="26.95"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-south2">
+        <transform name="to_world">
+            <scale x="9.5" y="13.5" z="17.95"/>
+            <translate x="30.5" y="-24.5" z="17.95"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACsouth2">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="27.5" y="-32.5" z="36.75"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-south3">
+        <transform name="to_world">
+            <scale x="10.5" y="11.5" z="6.05"/>
+            <translate x="70.5" y="-22.5" z="6.05"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACsouth3">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="66.5" y="-28.5" z="12.95"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-south4">
+        <transform name="to_world">
+            <scale x="8" y="8" z="13.75"/>
+            <translate x="93" y="-19" z="13.75"/>
+        </transform>
+        <ref id="glass" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-HVACsouth4">
+        <transform name="to_world">
+            <scale x="2.5" y="1.5" z="0.85"/>
+            <translate x="91.5" y="-21.5" z="28.35"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-south5">
+        <transform name="to_world">
+            <scale x="11" y="15" z="10.25"/>
+            <translate x="116" y="-26" z="10.25"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementsouth0">
+        <transform name="to_world">
+            <scale x="14" y="1.475" z="0.08"/>
+            <translate x="6" y="-9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementsouth1">
+        <transform name="to_world">
+            <scale x="8.5" y="1.475" z="0.08"/>
+            <translate x="31.5" y="-9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementsouth2">
+        <transform name="to_world">
+            <scale x="13.5" y="1.475" z="0.08"/>
+            <translate x="73.5" y="-9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-pavementsouth3">
+        <transform name="to_world">
+            <scale x="13.5" y="1.475" z="0.08"/>
+            <translate x="104.5" y="-9.475" z="0.08"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towersouth0">
+        <transform name="to_world">
+            <scale x="13.5" y="10.5" z="24.5"/>
+            <translate x="-1.5" y="-54.5" z="24.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towersouth1">
+        <transform name="to_world">
+            <scale x="11.5" y="10.5" z="30.5"/>
+            <translate x="27.5" y="-54.5" z="30.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towersouth2">
+        <transform name="to_world">
+            <scale x="7.5" y="10.5" z="17"/>
+            <translate x="68.5" y="-54.5" z="17"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="cube" id="mesh-towersouth3">
+        <transform name="to_world">
+            <scale x="13.5" y="10.5" z="20.5"/>
+            <translate x="95.5" y="-54.5" z="20.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="ply" id="mesh-drone">
+        <string name="filename" value="quadrotor.ply"/>
+        <boolean name="face_normals" value="true"/>
+        <transform name="to_world">
+            <translate x="48" y="-6" z="18"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+</scene>

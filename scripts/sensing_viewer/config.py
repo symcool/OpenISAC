@@ -96,3 +96,33 @@ def sanitize_display_db_range(low_db, high_db) -> tuple[float, float]:
     if not np.isfinite(low) or not np.isfinite(high) or low >= high:
         return DEFAULT_DISPLAY_DB_MIN, DEFAULT_DISPLAY_DB_MAX
     return low, high
+
+
+def simulation_defaults(config, bi):
+    """Start with a compact, windowed FFT view for dense simulation streams."""
+    if config["radio"]["radio_backend"] != "sim":
+        raise ValueError("--sim-config requires a SIM radio configuration")
+    frame, sensing = config["ofdm_frame"], config["sensing"]
+    factor = 4  # Simulation plots use the full grid for both links.
+    return {
+        "strd": sensing["symbol_stride"],
+        "delay_fft": frame["fft_size"] * factor,
+        "doppler_fft": frame["sensing_symbol_num"] * factor,
+        "delay_view": 40 * factor,
+        "doppler_view": 24 * factor,
+        "sector_max_bin": 160,
+        "cfar_enabled": True,
+        "cfar_min_power": -94 if bi else -78,
+        "cfar_alpha": 12 if bi else 13,
+        "cfar_train_d": 7,
+        "cfar_train_r": 7,
+        "cfar_guard_d": 5,
+        "cfar_guard_r": 5,
+        "cfar_suppress_d": 5,
+        "cfar_suppress_r": 5,
+        "rd_db_min": -148 if bi else -118,
+        "rd_db_max": -42 if bi else -14,
+        "show_micro_doppler": False,
+        "enable_range_window": True,
+        "enable_doppler_window": True,
+    }

@@ -1619,8 +1619,10 @@ def normalized_sensing_channel_items(data: dict[str, Any], items: list[Any]) -> 
 
 def validate_ldpc_config_values(data: dict[str, Any]) -> None:
     """Validate payload rate and CPU LDPC decoder settings."""
-    if data.get("code_mode", "short") not in ("short", "long"):
-        raise RuntimeError("ldpc.code_mode must be short or long.")
+    if data.get("code_mode", "short") not in ("short", "long", "nr_bg2"):
+        raise RuntimeError("ldpc.code_mode must be short, long or nr_bg2.")
+    if data.get("code_mode") == "nr_bg2" and str(data.get("scheme", "QPSK")).upper() != "QPSK":
+        raise RuntimeError("ldpc.code_mode nr_bg2 requires modulation.scheme QPSK.")
     if str(data.get("long_info_bits", 14400)) not in ("13320", "14400"):
         raise RuntimeError("ldpc.long_info_bits must be 13320 or 14400.")
     if data.get("outer_code", "none") not in ("none", "bch2_crc24", "bch4_crc24"):

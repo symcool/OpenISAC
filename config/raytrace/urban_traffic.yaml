@@ -1,0 +1,20 @@
+# Opposing traffic on the east-west arterial. The PLY grille points along -X.
+view: xy
+bs: [0, -7, 5.5]
+mono_rx: [0, -6.8, 5.5]
+array_axis: [0, 1, 0]
+ue:
+  position: [67, 7, 3.3]
+objects:
+  outbound:
+    position: [14, -3.2, 1.1]
+    velocity: [8.5, 0, 0]
+    leg_seconds: 8
+    heading_offset_deg: 180
+    scattering: van_rcs.yaml
+  inbound:
+    position: [88, 3.2, 1.1]
+    velocity: [-10, 0, 0]
+    leg_seconds: 8
+    heading_offset_deg: 180
+    scattering: van_rcs.yaml

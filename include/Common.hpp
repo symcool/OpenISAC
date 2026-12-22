@@ -54,9 +54,7 @@
 #include "RadioTypes.hpp"
 #include "Xr1710gConfig.hpp"
 #include "AirFrameClock.hpp"
-#include <uhd/types/metadata.hpp>
-#include <uhd/utils/thread.hpp>
-#include <uhd/types/time_spec.hpp>
+#include "ThreadScheduling.hpp"
 #include <fcntl.h>
 #include <termios.h>
 #include <fstream>
@@ -1264,6 +1262,9 @@ struct LdpcDecodeConfig {
  * is outside (0, 1], or Q16 uses a factor other than a multiple of 1/8.
  */
 inline void validate_ldpc_decode_config(const LdpcDecodeConfig& cfg) {
+    if (cfg.profile.nr_bg2 && (cfg.profile.long_code || cfg.profile.outer != PayloadOuterCode::None ||
+                               cfg.code_rate != LdpcCodeRate::R12))
+        throw std::invalid_argument("ldpc.code_mode nr_bg2 requires rate 1/2 and outer_code none");
     if (cfg.profile.long_info_bits != 13320 && cfg.profile.long_info_bits != 14400)
         throw std::invalid_argument("ldpc.long_info_bits must be 13320 or 14400");
     if (cfg.decoder_iterations < 1) {
@@ -2898,8 +2899,7 @@ inline bool bind_current_thread_to_core(const std::optional<size_t>& core) {
         return false;
     }
 #else
-    std::vector<size_t> cpu_list = {*core};
-    uhd::set_thread_affinity(cpu_list);
+    return false; // CPU pinning is available on Linux.
 #endif
     return true;
 }
@@ -3047,9 +3047,10 @@ template <typename T> inline void load_value(const YAML::Node& section, const ch
 inline void load_ldpc_decode_config(const YAML::Node& section, LdpcDecodeConfig& cfg) {
     if (section && section["code_mode"]) {
         const auto mode = section["code_mode"].as<std::string>();
-        if (mode != "short" && mode != "long")
-            throw std::invalid_argument("ldpc.code_mode must be short or long");
+        if (mode != "short" && mode != "long" && mode != "nr_bg2")
+            throw std::invalid_argument("ldpc.code_mode must be short, long or nr_bg2");
         cfg.profile.long_code = mode == "long";
+        cfg.profile.nr_bg2 = mode == "nr_bg2";
     }
     load_value(section, "long_info_bits", cfg.profile.long_info_bits);
     if (section && section["outer_code"]) {
@@ -3428,6 +3429,8 @@ inline bool load_bs_config_from_yaml(Config& cfg, const std::string& filepath) {
                 cfg.sensing.rx_channel_count = static_cast<uint32_t>(cfg.sensing.rx_channels.size());
             }
         }
+        if (cfg.ldpc.profile.nr_bg2 && cfg.modulation.scheme != ModulationScheme::Qpsk)
+            throw std::invalid_argument("ldpc.code_mode nr_bg2 requires modulation.scheme QPSK");
 
         config_detail::load_value(rf, "sample_rate", cfg.rf_sampling.sample_rate);
         config_detail::load_value(rf, "bandwidth", cfg.rf_sampling.bandwidth);
@@ -3828,6 +3831,8 @@ inline bool load_ue_config_from_yaml(Config& cfg, const std::string& filepath) {
         if (modulation["scheme"]) {
             cfg.modulation.scheme = parse_modulation_scheme(modulation["scheme"].as<std::string>());
         }
+        if (cfg.ldpc.profile.nr_bg2 && cfg.modulation.scheme != ModulationScheme::Qpsk)
+            throw std::invalid_argument("ldpc.code_mode nr_bg2 requires modulation.scheme QPSK");
 
         config_detail::load_value(ofdm, "fft_size", cfg.ofdm.fft_size);
         config_detail::load_value(ofdm, "cp_length", cfg.ofdm.cp_length);
@@ -4331,18 +4336,7 @@ inline int64_t time_spec_to_ns(const radio::TimeSpec& time_spec) {
     return static_cast<int64_t>(std::llround(time_spec.get_real_secs() * 1e9));
 }
 
-inline int64_t time_spec_to_ns(const uhd::time_spec_t& time_spec) {
-    return static_cast<int64_t>(std::llround(time_spec.get_real_secs() * 1e9));
-}
-
 inline int64_t metadata_time_to_ns(const radio::RxMetadata& md) {
-    if (!md.has_time_spec) {
-        return -1;
-    }
-    return time_spec_to_ns(md.time_spec);
-}
-
-inline int64_t metadata_time_to_ns(const uhd::rx_metadata_t& md) {
     if (!md.has_time_spec) {
         return -1;
     }
@@ -4400,19 +4394,11 @@ public:
 
     void mark_reset_now(const radio::TimeSpec& now) { mark_reset(time_spec_to_ns(now)); }
 
-    void mark_reset_now(const uhd::time_spec_t& now) { mark_reset(time_spec_to_ns(now)); }
-
     void mark_alignment_now(const radio::TimeSpec& now) { mark_alignment(time_spec_to_ns(now)); }
-
-    void mark_alignment_now(const uhd::time_spec_t& now) { mark_alignment(time_spec_to_ns(now)); }
 
     void mark_freq_adjust_now(const radio::TimeSpec& now) { mark_freq_adjust(time_spec_to_ns(now)); }
 
-    void mark_freq_adjust_now(const uhd::time_spec_t& now) { mark_freq_adjust(time_spec_to_ns(now)); }
-
     void mark_rx_gain_adjust_now(const radio::TimeSpec& now) { mark_rx_gain_adjust(time_spec_to_ns(now)); }
-
-    void mark_rx_gain_adjust_now(const uhd::time_spec_t& now) { mark_rx_gain_adjust(time_spec_to_ns(now)); }
 
 private:
     static bool allow_for(const std::atomic<int64_t>& last_exec_time_ns, int64_t source_time_ns) {
@@ -5940,7 +5926,7 @@ private:
 
     void run() {
         async_logger::LoggerThreadModeGuard log_mode_guard(async_logger::LoggerThreadMode::NonRealtime);
-        uhd::set_thread_priority_safe();
+        radio::set_thread_priority();
 
         while (_running.load(std::memory_order_acquire)) {
             FrameData frame_data;
@@ -6396,7 +6382,7 @@ private:
 
     void run() {
         async_logger::LoggerThreadModeGuard log_mode_guard(async_logger::LoggerThreadMode::NonRealtime);
-        uhd::set_thread_priority_safe();
+        radio::set_thread_priority();
         SPSCBackoff backoff;
 
         while (_running.load(std::memory_order_acquire)) {

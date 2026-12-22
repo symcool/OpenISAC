@@ -210,7 +210,7 @@ scripts/docker_run.sh --config sim-config/UE.yaml UE
 
 Inside the container, the folder appears as `/config/`. Simulations running at the same
 time need different `simulation.session` names and ports. See
-[Channel Simulator](../../tools-workflows/channel-simulator/) for all simulation options.
+[Channel Simulator](../../simulation/channel-simulator/) for all simulation options.
 
 ## Reference
 

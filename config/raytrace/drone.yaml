@@ -1,0 +1,16 @@
+# Constant-altitude XY flight, metres and seconds. +X is broadside, +Y is right on the scope.
+view: xy
+shuttle: true
+bs: [0, 0, 12]
+mono_rx: [0, 0.20, 12]
+array_axis: [0, 1, 0]
+ue:
+  position: [1.5, 0.20, 12]
+  velocity: [0, 0, 0]
+objects:
+  drone:
+    position: [21, -9.5, 12]
+    velocity: [2.5, 3.6, 0]
+    face_bs: true
+shuttle_limits:
+  drone: [21, 44]

@@ -150,13 +150,13 @@ See [rate matching and decoding](/docs/signal-processing/ue-reception/#soft-info
 
 | Path | Type/Unit | Typical Value | Description |
 | :--- | :--- | :--- | :--- |
-| `ldpc.code_mode` | `string` | `short` | `short` selects the 1,008-bit mother code. `long` selects the 16,200-bit mother code. |
+| `ldpc.code_mode` | `string` | `short` | `short` selects the 1,008-bit mother code. `long` selects the 16,200-bit mother code. `nr_bg2` uses BG2 with Zc=64 and 64 bytes per block. Set both ends to QPSK, rate `1/2` and `outer_code: none`. |
 | `ldpc.long_info_bits` | `int` | `14400` | Long information block size. Select `13320` for more parity or `14400` for a higher rate. |
 | `ldpc.outer_code` | `string` | `none` | `bch2_crc24` and `bch4_crc24` correct up to 2 or 4 bit errors per outer block and verify CRC-24. A failed check drops the whole packet. |
 | `ldpc.code_rate` | `string` | `1/2` | Short-code rate: `1/2`, `2/3`, or `3/4`; match BS and UE and restart both. |
 | `ldpc.decoder_iterations` | `int` | `12` | Maximum LDPC iterations, at least 1; syndrome early stopping stays enabled. |
 | `ldpc.nms_normalization_factor` | `float` | `0.75` | NMS normalization factor, finite and in `(0, 1]`; Q16 requires multiples of `0.125`. |
-| `ldpc.fixed_point` | `bool` | `false` | Use int16/Q16 CPU LDPC decode path. |
+| `ldpc.fixed_point` | `bool` | `false` | Use int16/Q16 CPU LDPC decode path. With `nr_bg2`, this quantizes the input LLRs. Internal iterations use float32. |
 | `ldpc.fixed_point_scale` | `int` | `16` | LLR scale before int16 saturation. |
 
 These fields configure CPU decoding on the UE downlink, for both float32 and Q16. GPU decoders also use these settings with long LDPC or an outer code. Omitting them selects 12 iterations and a factor of 0.75. Explicit YAML values remain in effect; update both fields to use these defaults in an existing config. Edit them under **LDPC** in the [Web Config Console](/docs/tools-workflows/web-config-console/), save, and restart the backend. Q16 supports `0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0`; the LLR scale applies only when `fixed_point: true`. More iterations may improve error correction while increasing computation for weak signals.

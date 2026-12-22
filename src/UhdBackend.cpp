@@ -1,13 +1,4 @@
 #include "UhdBackend.hpp"
-#include "OmniSdrBackend.hpp"
-#include "SimBackend.hpp"
-#include "Xr1710gBackend.hpp"
-
-#include <map>
-#include <mutex>
-#include <stdexcept>
-#include <string>
-
 #include <uhd/usrp/multi_usrp.hpp>
 #include <uhd/stream.hpp>
 #include <uhd/types/metadata.hpp>
@@ -15,7 +6,6 @@
 #include <uhd/types/time_spec.hpp>
 #include <uhd/types/tune_request.hpp>
 #include <uhd/types/tune_result.hpp>
-#include <uhd/utils/thread.hpp>
 
 namespace radio {
 
@@ -274,77 +264,10 @@ private:
     uhd::usrp::multi_usrp::sptr _usrp;
 };
 
-// ---- Per-process device registry ------------------------------------------
-//
-// Deduplicates devices by (backend, key) so a USRP shared across roles maps to
-// one IDevice (pointer identity preserved for "shared device" checks). For UHD,
-// a clock/time-source conflict on a shared device is a hard error, matching the
-// previous sensing-channel behavior.
-
-struct RegistryEntry {
-    std::weak_ptr<IDevice> device;
-    // UHD and SIM keep their process-wide cache. USB devices must close before
-    // Soapy unloads its plugin during static destruction.
-    IDevicePtr keep_alive;
-    std::string clock_source;
-    std::string time_source;
-};
-
-std::mutex& registry_mutex() {
-    static std::mutex m;
-    return m;
-}
-std::map<std::string, RegistryEntry>& registry() {
-    static std::map<std::string, RegistryEntry> r;
-    return r;
-}
-
 } // namespace
 
-IDevicePtr make_device(const DeviceConfig& cfg) {
-    if (cfg.backend != "uhd" && cfg.backend != "sim" && cfg.backend != "xr1710g" && cfg.backend != "omnisdr")
-        throw std::invalid_argument("Unknown radio backend: " + cfg.backend);
-    // Read-only consumers have independent cursors and never share a hardware
-    // controller. UHD/SIM retain their existing per-process device registry.
-    if (cfg.backend == "xr1710g")
-        return make_xr1710g_device(cfg);
-    const bool is_sim = (cfg.backend == "sim");
-    const std::string key = cfg.backend + "|" + (is_sim ? cfg.sim_session : cfg.device_args);
-
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    auto& reg = registry();
-    auto it = reg.find(key);
-    if (auto shared = it == reg.end() ? IDevicePtr{} : it->second.device.lock()) {
-        if (!is_sim) {
-            const auto& e = it->second;
-            if ((!cfg.clock_source.empty() && cfg.clock_source != e.clock_source) ||
-                (!cfg.time_source.empty() && cfg.time_source != e.time_source)) {
-                throw std::runtime_error(
-                    "Clock/time source conflict on shared device (" + cfg.device_args +
-                    "): existing clock='" + e.clock_source + "', requested clock='" + cfg.clock_source +
-                    "', existing time='" + e.time_source + "', requested time='" + cfg.time_source +
-                    "'. Use distinct device_args if different REF/PPS sources are required.");
-            }
-        }
-        return shared;
-    }
-
-    IDevicePtr dev;
-    if (is_sim)
-        dev = make_sim_device(cfg);
-    else if (cfg.backend == "omnisdr")
-        dev = make_omnisdr_device(cfg);
-    else
-        dev = std::make_shared<UhdDevice>(cfg);
-    reg.insert_or_assign(
-        key, RegistryEntry{dev, cfg.backend == "omnisdr" ? nullptr : dev, cfg.clock_source, cfg.time_source});
-    return dev;
-}
-
-void set_thread_priority(float priority, bool realtime) {
-    // Matches the previous direct uhd::set_thread_priority_safe() calls. UHD
-    // catches and swallows the failure-to-set exception internally.
-    uhd::set_thread_priority_safe(priority, realtime);
+IDevicePtr make_uhd_device(const DeviceConfig& cfg) {
+    return std::make_shared<UhdDevice>(cfg);
 }
 
 } // namespace radio

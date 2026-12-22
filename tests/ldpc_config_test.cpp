@@ -77,6 +77,15 @@ void test_yaml() {
         Config long_code;
         require(loader(long_code, file.path.string()) && long_code.ldpc.profile.version() == 6,
                 "long LDPC and outer code YAML");
+        file.write("ldpc:\n  code_mode: nr_bg2\n");
+        Config bg;
+        require(loader(bg, file.path.string()) && bg.ldpc.profile.version() == 10, "BG2 YAML");
+        for (const char* invalid :
+             {"  code_rate: '3/4'", "  outer_code: bch2_crc24", "modulation:\n  scheme: 16QAM"}) {
+            file.write(std::string("ldpc:\n  code_mode: nr_bg2\n") + invalid + "\n");
+            Config rejected;
+            require(!loader(rejected, file.path.string()), "incompatible BG2 YAML accepted");
+        }
         file.write("ldpc:\n  decoder_iterations: 6\n  nms_normalization_factor: 1.0\n");
         Config explicit_values;
         require(loader(explicit_values, file.path.string()), "explicit YAML failed to load");

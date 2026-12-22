@@ -330,6 +330,22 @@ nav {
   line-height: 1;
 }
 
+.stat-value a,
+.feature-card h3 a {
+  text-decoration: none;
+  text-underline-offset: 0.2em;
+}
+
+.feature-card h3 a {
+  color: var(--primary-strong);
+}
+
+.stat-value a:is(:hover, :focus-visible),
+.feature-card h3 a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+
 .stat-marker {
   margin-left: 0.15em;
   font-size: 0.58em;

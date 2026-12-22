@@ -1,0 +1,29 @@
+# Fuselage, booms and counter-rotating blade pairs. XY is the rotor plane.
+rcs_grid: quadrotor-vv.npz
+centres:
+  - {name: body, offset_m: [0, 0, 0], floor_m2: 0.12}
+  - {name: payload, offset_m: [0, 0, -0.43], normal: [0, 0, -1], lobe_m2: 0.8, half_power_deg: 18, floor_m2: 0.04, phase_deg: 25}
+  - {name: nose, offset_m: [0.56, 0, 0], normal: [1, 0, 0], lobe_m2: 0.55, half_power_deg: 16}
+  - {name: tail, offset_m: [-0.56, 0, 0], normal: [-1, 0, 0], lobe_m2: 0.55, half_power_deg: 16}
+  - {name: port, offset_m: [0, 0.69, 0], normal: [0, 1, 0], lobe_m2: 0.45, half_power_deg: 15}
+  - {name: starboard, offset_m: [0, -0.69, 0], normal: [0, -1, 0], lobe_m2: 0.45, half_power_deg: 15}
+  - {name: boom_1, offset_m: [0.77, 0.77, 0.16], floor_m2: 0.01, phase_deg: 70}
+  - {name: boom_2, offset_m: [-0.77, 0.77, 0.16], floor_m2: 0.01, phase_deg: 125}
+  - {name: boom_3, offset_m: [-0.77, -0.77, 0.16], floor_m2: 0.01, phase_deg: 10}
+  - {name: boom_4, offset_m: [0.77, -0.77, 0.16], floor_m2: 0.01, phase_deg: 170}
+  - name: rotor_1
+    offset_m: [1, 1, 0.28]
+    floor_m2: 0.012
+    spin: &rotor {plane: xy, radius_m: 0.36, blades: 2, orders: 20, keep_pairs: 4, rps: 31, phase_deg: 80}
+  - name: rotor_2
+    offset_m: [-1, 1, 0.28]
+    floor_m2: 0.012
+    spin: {<<: *rotor, rps: -32, phase_deg: 45}
+  - name: rotor_3
+    offset_m: [-1, -1, 0.28]
+    floor_m2: 0.012
+    spin: {<<: *rotor, rps: 30, phase_deg: 0}
+  - name: rotor_4
+    offset_m: [1, -1, 0.28]
+    floor_m2: 0.012
+    spin: {<<: *rotor, rps: -29, phase_deg: 125}

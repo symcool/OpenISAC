@@ -1,0 +1,26 @@
+<scene version="3.0.0">
+    <bsdf type="itu-radio-material" id="concrete">
+        <string name="type" value="concrete"/>
+        <float name="thickness" value="0.25"/>
+    </bsdf>
+    <bsdf type="itu-radio-material" id="metal">
+        <string name="type" value="metal"/>
+        <float name="thickness" value="0.01"/>
+        <float name="scattering_coefficient" value="0.4"/>
+    </bsdf>
+    <shape type="cube" id="mesh-wall">
+        <transform name="to_world">
+            <scale x="120" y="0.125" z="3"/>
+            <translate x="70" y="-9.125" z="3"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="ply" id="mesh-car">
+        <string name="filename" value="vehicle.ply"/>
+        <boolean name="face_normals" value="true"/>
+        <transform name="to_world">
+            <translate x="24" y="0" z="1.1"/>
+        </transform>
+        <ref id="metal" name="bsdf"/>
+    </shape>
+</scene>

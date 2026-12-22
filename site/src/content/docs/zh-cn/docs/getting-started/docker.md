@@ -142,7 +142,7 @@ scripts/docker_run.sh --config sim-config/BS.yaml BS
 scripts/docker_run.sh --config sim-config/UE.yaml UE
 ```
 
-在容器内，该目录位于 `/config/`。同时运行的多组仿真需要使用不同的 `simulation.session` 名称和端口。全部仿真参数参见[信道仿真器](../../tools-workflows/channel-simulator/)。
+在容器内，该目录位于 `/config/`。同时运行的多组仿真需要使用不同的 `simulation.session` 名称和端口。全部仿真参数参见[信道仿真器](../../simulation/channel-simulator/)。
 
 ## 参考
 

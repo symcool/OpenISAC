@@ -888,7 +888,7 @@ public:
     /** @brief Control and payload RE for an application packet under the configured wire format. */
     static size_t profile_symbols(size_t len, const DigitalModulation& modulation, size_t short_bits,
                                   const LdpcProfile& profile) {
-        if (profile.long_code)
+        if (profile.packet_mapping())
             return kControlSymbols + modulation.symbol_count(profile.wire_bits(len, short_bits));
         return packet_symbols(profile.blocks(len), modulation, short_bits);
     }
@@ -1005,7 +1005,8 @@ public:
     }
 
     static uint64_t pack_header(const LdpcMiniHeader& header) {
-        if (header.version < 1 || header.version > 9 || !flags_are_known(header.flags)) {
+        if (header.version < 1 || header.version > LdpcProfile::kNrVersion ||
+            !flags_are_known(header.flags)) {
             throw std::runtime_error("LDPC mini-header version/flags mismatch.");
         }
         if ((is_air_frame_identity(header) || is_air_frame_identity_hi_flags(header.flags)) &&
@@ -1079,7 +1080,8 @@ public:
         parsed.version = static_cast<uint8_t>((prefix >> 44) & 0x0Fu);
         parsed.flags = static_cast<uint8_t>((prefix >> 40) & 0x0Fu);
 
-        if (parsed.version != version || version < 1 || version > 9 || !flags_are_known(parsed.flags)) {
+        if (parsed.version != version || version < 1 || version > LdpcProfile::kNrVersion ||
+            !flags_are_known(parsed.flags)) {
             return false;
         }
 

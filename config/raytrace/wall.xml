@@ -1,0 +1,17 @@
+<scene version="3.0.0">
+    <bsdf type="itu-radio-material" id="concrete">
+        <string name="type" value="concrete"/>
+        <float name="thickness" value="0.25"/>
+    </bsdf>
+    <bsdf type="itu-radio-material" id="metal">
+        <string name="type" value="metal"/>
+        <float name="thickness" value="0.01"/>
+    </bsdf>
+    <shape type="cube" id="mesh-wall">
+        <transform name="to_world">
+            <scale x="120" y="0.125" z="3"/>
+            <translate x="70" y="-9.125" z="3"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+</scene>

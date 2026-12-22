@@ -4,9 +4,76 @@
 
 #include "LDPC5041008SIMD.hpp"
 #include "LongLdpcEncoder.hpp"
+#include "NrBg2.hpp"
+
+namespace {
+class Bg2Decoder {
+public:
+    std::vector<uint8_t> valid;
+
+    template <class Soft>
+    void decode(const Soft& input, LDPCCodec::AlignedByteVector& bytes, const LDPCCodec::LDPCConfig& cfg) {
+        if (input.size() % 1280)
+            throw std::invalid_argument("Incomplete retained BG2 word");
+        const size_t words = input.size() / 1280;
+        bytes.resize(words * 64);
+        valid.resize(words);
+        for (size_t w = 0; w < words; ++w) {
+            const auto* llr = input.data() + 1280 * w;
+            auto* data = reinterpret_cast<uint8_t*>(bytes.data() + 64 * w);
+            // Two single-erasure checks recover the punctured columns for a fast
+            // high-SNR candidate. Accept it only if all 640 checks agree.
+            std::copy_n(llr, 1280, _belief);
+            to_words();
+            _word[0] = _word[1] = _word[8] = _word[9] = 0;
+            _word[0] = nr_bg2::rotate(nr_bg2::syndrome(nr_bg2::kGraph.rows[6], _word), 64 - 27);
+            _word[1] = nr_bg2::rotate(nr_bg2::syndrome(nr_bg2::kGraph.rows[7], _word), 64 - 1);
+            valid[w] = verified();
+            if (!valid[w]) {
+                std::fill_n(_messages, 10 * 512, 0.0f);
+                for (int i = 0; i < cfg.decoder_iterations; ++i) {
+                    for (int row = 0; row < 10; ++row) {
+#pragma omp simd
+                        for (int lane = 0; lane < 64; ++lane)
+                            nr_bg2::update(nr_bg2::kGraph.rows[row], lane, _belief, _messages + 512 * row,
+                                           cfg.nms_normalization_factor);
+                    }
+                    to_words();
+                    if (verified()) {
+                        valid[w] = 1;
+                        break;
+                    }
+                }
+            }
+            for (int i = 0; i < 64; ++i)
+                data[i] = uint8_t(_word[i / 8] >> (8 * (i % 8)));
+        }
+    }
+
+private:
+    bool verified() const {
+        for (const auto& row : nr_bg2::kGraph.rows)
+            if (nr_bg2::syndrome(row, _word))
+                return false;
+        return true;
+    }
+    void to_words() {
+        for (int i = 0; i < 20; ++i) {
+            uint64_t v = 0;
+#pragma omp simd reduction(| : v)
+            for (int j = 0; j < 64; ++j)
+                v |= uint64_t(_belief[64 * i + j] < 0) << j;
+            _word[i] = v;
+        }
+    }
+    alignas(64) float _belief[1280], _messages[10 * 512];
+    uint64_t _word[20];
+};
+} // namespace
 
 struct LDPCCodec::Impl {
     LDPCConfig cfg;
+    std::unique_ptr<Bg2Decoder> bg2;
     std::unique_ptr<aff3ct::factory::Codec_LDPC> codec_factory;
     std::unique_ptr<aff3ct::tools::Codec_LDPC<int, float>> codec;
     // Optional int16 (Q16) decoder, built only when cfg.fixed_point is set.
@@ -34,6 +101,13 @@ struct LDPCCodec::Impl {
         decode_cfg.nms_normalization_factor = cfg.nms_normalization_factor;
         decode_cfg.fixed_point = cfg.fixed_point;
         validate_ldpc_decode_config(decode_cfg);
+        if (cfg.nr_bg2) {
+            if (cfg.long_info_bits)
+                throw std::invalid_argument("Conflicting LDPC profiles");
+            if (usage == Usage::EncodeAndDecode)
+                bg2 = std::make_unique<Bg2Decoder>();
+            return;
+        }
         auto parent_dir = [](const std::string& p) {
             const size_t slash = p.rfind('/');
             if (slash == std::string::npos) {
@@ -150,6 +224,22 @@ void LDPCCodec::encode_frame(const AlignedByteVector& input, AlignedIntVector& e
         return;
     }
 
+    if (impl_->cfg.nr_bg2) {
+        if (input.size() % 64)
+            throw std::invalid_argument("Incomplete NR BG2 information word");
+        const size_t count = input.size() / 64;
+        encoded_bits.resize(count * 1280);
+        for (size_t w = 0; w < count; ++w) {
+            uint64_t word[20];
+            nr_bg2::encode(nr_bg2::kGraph, reinterpret_cast<const uint8_t*>(input.data() + 64 * w), word);
+            for (int c = 0; c < 20; ++c) {
+#pragma omp simd
+                for (int j = 0; j < 64; ++j)
+                    encoded_bits[w * 1280 + c * 64 + j] = (word[c] >> j) & 1;
+            }
+        }
+        return;
+    }
     if (impl_->long_encoder) {
         const size_t bytes = impl_->cfg.long_info_bits / 8;
         if (input.size() % bytes)
@@ -282,6 +372,8 @@ void decode_payload(State& state, Decoder& decoder, const Soft& input, Soft& tai
 } // namespace
 
 void LDPCCodec::decode_frame(const AlignedFloatVector& input, AlignedByteVector& output) {
+    if (impl_->bg2)
+        return impl_->bg2->decode(input, output, impl_->cfg);
     if (!impl_->codec)
         throw std::logic_error("LDPC decoder is not configured");
     decode_payload(*impl_, impl_->codec->get_decoder_siho(), input, impl_->float_tail, impl_->float_hard_bits,
@@ -289,6 +381,8 @@ void LDPCCodec::decode_frame(const AlignedFloatVector& input, AlignedByteVector&
 }
 
 void LDPCCodec::decode_frame(const AlignedShortVector& input, AlignedByteVector& output) {
+    if (impl_->bg2 && impl_->cfg.fixed_point)
+        return impl_->bg2->decode(input, output, impl_->cfg);
     if (!impl_->codec_q16) {
         throw std::runtime_error("LDPCCodec::decode_frame(int16) requires LDPCConfig::fixed_point = true");
     }
@@ -296,7 +390,20 @@ void LDPCCodec::decode_frame(const AlignedShortVector& input, AlignedByteVector&
                    impl_->short_hard_bits, impl_->short_failures, output);
 }
 
+bool LDPCCodec::words_valid(size_t first, size_t count) const {
+    if (!impl_->cfg.nr_bg2)
+        return true;
+    if (!impl_->bg2)
+        return false;
+    const auto& valid = impl_->bg2->valid;
+    return first <= valid.size() && count <= valid.size() - first &&
+           std::all_of(valid.begin() + first, valid.begin() + first + count,
+                       [](uint8_t ok) { return ok != 0; });
+}
+
 size_t LDPCCodec::decode_batch_size(bool fixed_point) const {
+    if (impl_->bg2 && (!fixed_point || impl_->cfg.fixed_point))
+        return 1;
     if (fixed_point) {
         if (!impl_->codec_q16) {
             throw std::logic_error("Q16 decoder is not configured");
@@ -309,6 +416,8 @@ size_t LDPCCodec::decode_batch_size(bool fixed_point) const {
 }
 
 size_t LDPCCodec::get_K() const {
+    if (impl_->cfg.nr_bg2)
+        return 512;
     if (impl_->long_encoder)
         return impl_->cfg.long_info_bits;
     if (impl_->custom_encoder) {
@@ -318,6 +427,8 @@ size_t LDPCCodec::get_K() const {
 }
 
 size_t LDPCCodec::get_N() const {
+    if (impl_->cfg.nr_bg2)
+        return LdpcProfile::kNrRetainedBits;
     if (impl_->long_encoder)
         return 16200;
     if (impl_->custom_encoder) {
@@ -383,6 +494,7 @@ LDPCCodec::LDPCConfig make_ldpc_5041008_cfg(const LdpcDecodeConfig& decode_cfg) 
 
 LDPCCodec::LDPCConfig make_payload_ldpc_cfg(const LdpcDecodeConfig& settings) {
     auto cfg = make_ldpc_5041008_cfg(settings);
+    cfg.nr_bg2 = settings.profile.nr_bg2;
     if (settings.profile.long_code) {
         cfg.long_info_bits = settings.profile.long_info_bits;
         cfg.enc_type = "LDPC_DVBS2";

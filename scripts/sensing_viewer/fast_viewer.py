@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 import datetime
 import scipy.io as sio
+from scipy import fft as cpu_fft
 
 # PyQt6 + PyQtGraph Imports
 from PyQt6 import QtWidgets, QtCore, QtGui
@@ -52,7 +53,6 @@ from sensing_plot_axes import SensingPlotAxes
 from sensing_micro_history import TimestampedSensingHistory
 from sensing_phase_calibration import estimate_phase_bias_from_samples, normalize_channel_bias_vector
 from sensing_physical_axes import (
-    estimate_aoa_from_phase,
     image_bounds_from_centers,
     physical_axes,
     display_doppler_mapping,
@@ -73,7 +73,8 @@ from sensing_targets import (
     cluster_detected_targets as shared_cluster_detected_targets,
     run_os_cfar_2d as shared_run_os_cfar_2d,
 )
-from sensing_viewer.config import default_config
+from sensing_viewer.config import default_config, simulation_defaults
+from sensing_viewer.estimation import estimate_bearing, fit_rd_peak
 
 # ====== Backend Detection ======
 from sensing_viewer.array_backend import (
@@ -277,10 +278,17 @@ def _hamming_coherent_gain(length):
     return cached
 
 
+def _rd_window(length):
+    # Simulated specular returns can be >40 dB above diffuse echoes.
+    if args.sim_config and length > 3:
+        return np.blackman(length)
+    return np.hamming(length)
+
+
 def get_rd_window_coherent_gain(length, enabled):
     if not enabled:
         return 1.0
-    return _hamming_coherent_gain(length)
+    return float(np.mean(_rd_window(length))) if args.sim_config else _hamming_coherent_gain(length)
 
 
 def get_rd_display_amplitude_norm(raw_rows, raw_cols, range_window_active, doppler_window_active):
@@ -383,6 +391,7 @@ def get_os_cfar_params():
         rank_percent=float(cfar_os_rank_percent),
         suppress_doppler=max(0, int(cfar_os_suppress_doppler)),
         suppress_range=max(0, int(cfar_os_suppress_range)),
+        peaks_only=bool(args.sim_config),
     )
 
 
@@ -517,6 +526,11 @@ def parse_args():
             "lambda/2 @ 3.5 GHz). Used for angle-of-arrival estimation."
         ),
     )
+    parser.add_argument(
+        "--sim-config",
+        type=Path,
+        help="Connect to this local BS/UE simulation YAML with independent viewer settings",
+    )
     return parser.parse_args()
 
 
@@ -546,6 +560,21 @@ class ChannelRuntime:
 
 
 args = parse_args()
+sim_settings = {}
+if args.sim_config:
+    import yaml
+
+    config = yaml.safe_load(args.sim_config.read_text())
+    sim_settings = simulation_defaults(config, IS_BI_MODE)
+    SETTINGS_KEY += "_sim"
+    DISPLAY_DOWNSAMPLE = 1
+    DISPLAY_TIMER_INTERVAL_MS = 100
+    network = config["network_output"]
+    args.host = "127.0.0.1"
+    args.port = network["bi_sensing_port" if IS_BI_MODE else "mono_sensing_port"]
+    args.control_port = network["control_port"]
+    args.channels = 1 if IS_BI_MODE else config["sensing"]["rx_channel_count"]
+    args.antenna_spacing_m = config["simulation"].get("array_spacing_m")
 _saved_host, _saved_port = load_endpoint(SETTINGS_KEY, "127.0.0.1", DEFAULT_DATA_PORT)
 _saved_control_port = load_viewer_setting(SETTINGS_KEY, "control_port", DEFAULT_CONTROL_PORT)
 args.port = int(args.port if args.port is not None else _saved_port)
@@ -941,7 +970,7 @@ def send_startup_backend_sync(strd_value, mti_enabled, tx_gain_value, rx_gain_va
     send_mti_command(mti_enabled)
     time.sleep(0.02)
     send_strd_command(strd_value)
-    if IS_BI_MODE:
+    if IS_BI_MODE or args.sim_config:
         return
     time.sleep(0.02)
     send_tx_gain_command(tx_gain_value)
@@ -1315,7 +1344,7 @@ def get_range_window(length):
     cached = _range_window_cache.get(length)
     if cached is not None:
         return cached
-    base = np.hamming(length).reshape(1, length).astype(np.float32)
+    base = _rd_window(length).reshape(1, length).astype(np.float32)
     if USE_NVIDIA_GPU or USE_INTEL_GPU:
         cached = cp.array(base, dtype=cp.float32)
     elif USE_APPLE_GPU:
@@ -1331,7 +1360,7 @@ def get_doppler_window(length):
     cached = _doppler_window_cache.get(length)
     if cached is not None:
         return cached
-    base = np.hamming(length).reshape(length, 1).astype(np.float32)
+    base = _rd_window(length).reshape(length, 1).astype(np.float32)
     if USE_NVIDIA_GPU or USE_INTEL_GPU:
         cached = cp.array(base, dtype=cp.float32)
     elif USE_APPLE_GPU:
@@ -1468,7 +1497,7 @@ def process_range_doppler(frame_data, viewer_params, max_view_range_bins=None):
 
     if HAVE_NUMBA:
         padded_data = cpu_prep_range_fft(raw_frame, range_win, raw_cols, range_fft_size)
-        range_time = np.fft.ifft(padded_data, axis=1) * range_fft_size
+        range_time = cpu_fft.ifft(padded_data, axis=1, norm="forward", overwrite_x=True, workers=2)
         range_time_view = (
             range_time[:, :max_view_range_bins] if max_view_range_bins < range_fft_size else range_time
         )
@@ -1477,7 +1506,7 @@ def process_range_doppler(frame_data, viewer_params, max_view_range_bins=None):
         padded_doppler = cpu_prep_doppler_fft(
             range_time_view, doppler_win, raw_rows, doppler_fft_size, view_width
         )
-        doppler_fft = np.fft.fft(padded_doppler, axis=0)
+        doppler_fft = cpu_fft.fft(padded_doppler, axis=0, overwrite_x=True, workers=2)
         doppler_shifted = np.fft.fftshift(doppler_fft, axes=0)
         magnitude_db = 20.0 * np.log10(np.abs(doppler_shifted) / rd_display_norm + 1e-12)
         return (
@@ -1489,7 +1518,7 @@ def process_range_doppler(frame_data, viewer_params, max_view_range_bins=None):
     windowed_data = raw_frame * range_win
     padded_data = np.zeros((raw_rows, range_fft_size), dtype=np.complex64)
     padded_data[:, :raw_cols] = windowed_data
-    range_time = np.fft.ifft(padded_data, axis=1) * range_fft_size
+    range_time = cpu_fft.ifft(padded_data, axis=1, norm="forward", overwrite_x=True, workers=2)
 
     range_time_view = (
         range_time[:, :max_view_range_bins] if max_view_range_bins < range_fft_size else range_time
@@ -1499,7 +1528,7 @@ def process_range_doppler(frame_data, viewer_params, max_view_range_bins=None):
     doppler_windowed = range_time_view * doppler_win
     padded_doppler = np.zeros((doppler_fft_size, view_width), dtype=np.complex64)
     padded_doppler[:raw_rows, :] = doppler_windowed
-    doppler_fft = np.fft.fft(padded_doppler, axis=0)
+    doppler_fft = cpu_fft.fft(padded_doppler, axis=0, overwrite_x=True, workers=2)
     doppler_shifted = np.fft.fftshift(doppler_fft, axes=0)
 
     magnitude_db = 20.0 * np.log10(np.abs(doppler_shifted) / rd_display_norm + 1e-12)
@@ -1648,7 +1677,7 @@ def process_range_doppler_batch(channel_frames, viewer_params, max_view_range_bi
     windowed_batch = raw_batch * range_win.reshape(1, 1, raw_cols)
     padded_data = np.zeros((raw_batch.shape[0], raw_rows, range_fft_size), dtype=np.complex64)
     padded_data[:, :, :raw_cols] = windowed_batch
-    range_time = np.fft.ifft(padded_data, axis=2) * range_fft_size
+    range_time = cpu_fft.ifft(padded_data, axis=2, norm="forward", overwrite_x=True, workers=2)
     range_time_view = (
         range_time[:, :, :max_view_range_bins] if max_view_range_bins < range_fft_size else range_time
     )
@@ -1656,7 +1685,7 @@ def process_range_doppler_batch(channel_frames, viewer_params, max_view_range_bi
         (raw_batch.shape[0], doppler_fft_size, range_time_view.shape[2]), dtype=np.complex64
     )
     padded_doppler[:, :raw_rows, :] = range_time_view * doppler_win.reshape(1, raw_rows, 1)
-    doppler_fft = np.fft.fft(padded_doppler, axis=1)
+    doppler_fft = cpu_fft.fft(padded_doppler, axis=1, overwrite_x=True, workers=2)
     doppler_shifted = np.fft.fftshift(doppler_fft, axes=1)
     magnitude_db = 20.0 * np.log10(np.abs(doppler_shifted) / rd_display_norm + 1e-12)
     for batch_idx, (ch_idx, _) in enumerate(active_items):
@@ -3134,20 +3163,27 @@ def dsp_worker():
     global latest_phase_bundle_frame_id, latest_phase_bundle_rd_complex
     print("DSP Worker started (aggregate-frame synchronized)")
 
+    next_plot = 0.0
     while running:
+        # The simulator runs independently. Avoid transforming frames the
+        # display cannot draw. Micro-Doppler needs every slow-time sample.
+        pace = bool(args.sim_config and not show_micro_doppler)
+        if pace:
+            time.sleep(max(0.0, next_plot - time.monotonic()))
         latest_bundle = None
         superseded_bundles = 0
         while True:
             try:
+                incoming = aggregate_frame_queue.get_nowait()
                 if latest_bundle is not None:
                     superseded_bundles += 1
-                latest_bundle = aggregate_frame_queue.get_nowait()
+                latest_bundle = incoming
             except Empty:
                 break
             except Exception:
                 break
 
-        if superseded_bundles > 0:
+        if superseded_bundles > 0 and not pace:
             _warn_drop(
                 "dsp_superseded_aggregate",
                 superseded_bundles,
@@ -3159,6 +3195,8 @@ def dsp_worker():
             time.sleep(0.001)
             continue
 
+        if pace:
+            next_plot = time.monotonic() + DISPLAY_TIMER_INTERVAL_MS * 0.001
         frame_id, raw_frames = latest_bundle
         bundle_results = [None] * len(CHANNELS)
         bundle_rd_complex = [None] * len(CHANNELS)
@@ -3347,7 +3385,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(VIEWER_CONFIG.title)
-        self.resize(1600, self._fit_height_to_screen(900))
+        if args.sim_config:
+            self.resize(1140, self._fit_height_to_screen(735))
+        else:
+            self.resize(1600, self._fit_height_to_screen(900))
         self._control_panel_base_width = self._scale_px(720)
         self._control_panel_min_width = self._scale_px(560)
         self._control_panel_max_width = self._scale_px(860)
@@ -3387,8 +3428,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rd_doppler_min = 0.0
         self.rd_doppler_span = 1.0
         self.targets_window = QtWidgets.QWidget()
-        self.targets_window.setWindowTitle("OpenISAC Top Targets")
-        self.targets_window.resize(820, self._fit_height_to_screen(860))
+        title = "OpenISAC Top Targets"
+        height = 860
+        if args.sim_config:
+            title += " · Bistatic" if IS_BI_MODE else " · Monostatic"
+            height = 190 if IS_BI_MODE else 650
+        self.targets_window.setWindowTitle(title)
+        self.targets_window.resize(820, self._fit_height_to_screen(height))
         targets_layout = QtWidgets.QVBoxLayout(self.targets_window)
         self.target_sector_plot = pg.PlotWidget(title="Target Sector View")
         style_spectrum_plot(self.target_sector_plot)
@@ -3449,6 +3495,14 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_sector_range.clicked.connect(self.set_target_sector_range)
         sector_range_layout.addWidget(btn_sector_range)
         sector_range_layout.addStretch(1)
+        self.aoa_method = QtWidgets.QComboBox()
+        self.aoa_method.addItem("AoA · Auto", "auto")
+        self.aoa_method.addItem("AoA · Phase", "phase")
+        self.aoa_method.addItem("AoA · Spectrum peak", "spectrum")
+        self.aoa_method.setToolTip(
+            "Auto uses phase for 2–7 receivers and the Bartlett spatial peak for 8 or more."
+        )
+        targets_layout.addWidget(self.aoa_method, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
         targets_layout.addWidget(self.target_sector_controls)
         targets_layout.addWidget(self.target_sector_plot)
         self.targets_text = QtWidgets.QPlainTextEdit()
@@ -3516,7 +3570,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rd_plot.addItem(self.rd_click_marker)
         self.rd_plot.scene().sigMouseClicked.connect(self.on_rd_mouse_clicked)
 
-        plot_layout.addWidget(self.rd_plot)
+        plot_layout.addWidget(self.rd_plot, stretch=2 if args.sim_config else 0)
 
         # Micro-Doppler Plot
         self.md_plot = pg.PlotWidget(
@@ -3536,7 +3590,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.md_colorbar.setImageItem(self.md_img, insert_in=self.md_plot.plotItem)
         self.md_img.setLevels(md_default_db_levels)
-        plot_layout.addWidget(self.md_plot)
+        plot_layout.addWidget(self.md_plot, stretch=1 if args.sim_config else 0)
 
         # Phase-Channel Curve Plot
         self.phase_curve_plot = pg.PlotWidget(title="Phase-Channel Curve @ Top Target")
@@ -3557,7 +3611,7 @@ class MainWindow(QtWidgets.QMainWindow):
             symbolSize=7,
             name="Calibrated",
         )
-        plot_layout.addWidget(self.phase_curve_plot)
+        plot_layout.addWidget(self.phase_curve_plot, stretch=1 if args.sim_config else 0)
 
         # Control Panel (inside a scroll area for small screens)
         control_panel = QtWidgets.QWidget()
@@ -3596,6 +3650,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_queue = QtWidgets.QLabel("Queue: 0")
         self.lbl_sender = QtWidgets.QLabel("Sender: Detecting...")
         self.lbl_status = QtWidgets.QLabel("Status: Waiting for backend stream...")
+        self._last_stream_update = None
         self.lbl_params = QtWidgets.QLabel("Params: waiting...")
         self.lbl_buffer = QtWidgets.QLabel("MD Buffer: 0/5000")
         self.lbl_cfar = QtWidgets.QLabel("Detector: off")
@@ -3801,6 +3856,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_cfar.setChecked(False)
         self.btn_cfar.clicked.connect(self.toggle_cfar)
         det_sec.addWidget(self.btn_cfar)
+
+        self.fit_peak = QtWidgets.QCheckBox("Peak interpolation")
+        self.fit_peak.setToolTip(
+            "Refine range and Doppler for FFT peaks detected by OS-CFAR. "
+            "In Spectrum peak mode, also refine the angle estimate."
+        )
+        det_sec.addWidget(self.fit_peak)
 
         self.local_detector_controls = QtWidgets.QWidget()
         local_detector_layout = QtWidgets.QVBoxLayout(self.local_detector_controls)
@@ -4129,6 +4191,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ("lbl_phase_sync", angle_ui),
             ("lbl_phase_clicked", angle_ui),
             ("lbl_aoa_status", angle_ui),
+            ("aoa_method", angle_ui),
             ("target_sector_controls", angle_ui),
             ("target_sector_plot", angle_ui),
             ("section_superres", VIEWER_CONFIG.supports_superresolution),
@@ -4152,12 +4215,31 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ── Settings Persistence ──────────────────────────────────────────
 
+    def _estimator_changed(self, *_):
+        self._settings.set("aoa_method", self.aoa_method.currentData())
+        self._settings.set("peak_interpolation", self.fit_peak.isChecked())
+        self._last_top_targets_key = None
+        self._force_ui_refresh = True
+
     def _load_and_apply_settings(self):
         """Load saved viewer settings and apply them to UI widgets."""
         global show_micro_doppler, cfar_enabled
         global enable_mti, enable_range_window, enable_doppler_window
         global delay_estimator_mode, local_detector_mode
         s = self._settings
+        if sim_settings:
+            # Keep display preferences between runs with the same OFDM grid.
+            fft_keys = ("delay_fft", "doppler_fft")
+            grid = [sim_settings[k] for k in fft_keys]
+            grid_changed = s.get("sim_fft_grid") != grid
+            for key, value in sim_settings.items():
+                if key == "strd" or s.get(key) is None or (grid_changed and key in fft_keys):
+                    s.set(key, value)
+            s.set("sim_fft_grid", grid)
+        self.fit_peak.setChecked(bool(s.get("peak_interpolation", True)))
+        self.fit_peak.toggled.connect(self._estimator_changed)
+        self.aoa_method.setCurrentIndex(max(0, self.aoa_method.findData(s.get("aoa_method", "auto"))))
+        self.aoa_method.currentIndexChanged.connect(self._estimator_changed)
 
         def _restore_text(key, widget):
             value = s.get(key)
@@ -4176,7 +4258,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Connection
         saved_host = s.get("host")
-        if saved_host:
+        if saved_host and not args.sim_config:
             self.txt_backend_host.setText(str(saved_host))
         # Display
         for key, widget in [
@@ -4722,6 +4804,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def toggle_micro_doppler(self):
         global show_micro_doppler
         show_micro_doppler = self.btn_md.isChecked()
+        if args.sim_config:
+            self.md_plot.setVisible(show_micro_doppler)
+            self.lbl_buffer.setVisible(show_micro_doppler)
         self.btn_md.setText(f"Micro-Doppler: {'ON' if show_micro_doppler else 'OFF'}")
 
     def toggle_cfar(self):
@@ -4886,8 +4971,14 @@ class MainWindow(QtWidgets.QMainWindow):
         carrier_hz = None if IS_BI_MODE else self.velocity_carrier_hz
         base = "Range-Velocity Spectrum" if carrier_hz is not None else "Range-Doppler Spectrum"
         axis_label = "Radial Velocity (m/s)" if carrier_hz is not None else "Doppler Frequency (Hz)"
-        self.rd_plot.setLabel("bottom", axis_label)
-        self.md_plot.setLabel("left", axis_label)
+        if getattr(self, "_spectrum_title", None) != base:
+            self._spectrum_title = base
+            self.rd_plot.setLabel("bottom", axis_label)
+            self.md_plot.setLabel("left", axis_label)
+            self.rd_plot.setTitle(base)
+            self.md_plot.setTitle(
+                "Micro-Velocity Spectrum" if carrier_hz is not None else "Micro-Doppler Spectrum"
+            )
         if IS_BI_MODE:
             delay = (
                 f"{strongest['range_idx'] * range_scale:.2f} ns"
@@ -4903,13 +4994,9 @@ class MainWindow(QtWidgets.QMainWindow):
             # Match the main plot's origin, independently of the sector-view offset.
             distance = strongest["range_idx"] * range_scale
             motion = format_doppler_readout(strongest["doppler_hz"], self.velocity_carrier_hz, precision=1)
-            summary = f"Strongest Target\nR: {distance:.1f} {range_unit}\n{motion.replace('=', ': ', 1)}"
+            summary = f"Strongest Target\nR: {distance:.2f} {range_unit}\n{motion.replace('=', ': ', 1)}"
         self.strongest_target_label.setText(summary, color="#facc15")
         self._position_strongest_target_label()
-        self.rd_plot.setTitle(base)
-        self.md_plot.setTitle(
-            "Micro-Velocity Spectrum" if carrier_hz is not None else "Micro-Doppler Spectrum"
-        )
 
     def _target_doppler_hz(self, latest_disp, doppler_idx):
         """Convert a detected image row using the displayed frame's FFT geometry."""
@@ -5120,6 +5207,9 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def _auto_load_latest_phase_calibration(self):
+        if args.sim_config:
+            # Hardware phase offsets would bias the coherent simulated array.
+            return False
         repo_root = Path(__file__).resolve().parent.parent
         candidate_dirs = []
         for candidate in [Path.cwd() / "capture", repo_root / "capture"]:
@@ -5221,6 +5311,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_target_sector_background(self, max_range, axis_unit, scale_text):
         max_range = max(1.0, float(max_range))
+        key = (max_range, axis_unit, scale_text)
+        if key == getattr(self, "_sector_grid", None):
+            return
+        self._sector_grid = key
         theta = np.deg2rad(np.linspace(-TARGET_SECTOR_HALF_ANGLE_DEG, TARGET_SECTOR_HALF_ANGLE_DEG, 181))
         arc_x = max_range * np.sin(theta)
         arc_y = max_range * np.cos(theta)
@@ -5269,6 +5363,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.target_sector_plot.setTitle(
                 f"Target Sector View [{scale_text}; AoA pending or target before min bin]"
             )
+            self._sector_grid = None
             return
 
         valid_entries = valid_entries[:TARGET_SECTOR_POINT_LIMIT]
@@ -5354,10 +5449,12 @@ class MainWindow(QtWidgets.QMainWindow):
             d_idx = int(cluster["peak_doppler_idx"])
             r_idx = int(cluster["peak_range_idx"])
             strength_db = float(cluster["peak_strength_db"])
-            doppler_bin = self.rd_doppler_min + d_idx
+            fit_d, fit_r = d_idx, r_idx
+            if self.fit_peak.isChecked() and detector_mode == "local_os_cfar":
+                fit_d, fit_r = fit_rd_peak(latest_disp["rd"], d_idx, r_idx)
             centroid_d = float(cluster["centroid_doppler_idx"])
             centroid_r = float(cluster["centroid_range_idx"])
-            relative_range_bins = float(r_idx) - float(self.target_sector_min_range_bin)
+            relative_range_bins = float(fit_r) - float(self.target_sector_min_range_bin)
             range_value = relative_range_bins * float(range_scale)
             if axis_unit in {"m", "ns"}:
                 range_text = f"{range_value:+6.2f}{axis_unit}"
@@ -5369,18 +5466,13 @@ class MainWindow(QtWidgets.QMainWindow):
             if have_auto_aoa:
                 phase_result = self._compute_phase_vectors_at(d_idx, r_idx)
                 if phase_result is not None:
-                    _, _, _, _, phase_comp = phase_result
-                    aoa_deg, _ = estimate_aoa_from_phase(
-                        phase_comp, self.center_freq_hz, self.antenna_spacing_m
-                    )
+                    aoa_deg, _ = self._estimate_bearing(phase_result[-1])
                     if aoa_deg is not None:
                         aoa_text = f"AoA={aoa_deg:+6.1f}deg"
                     else:
                         aoa_text = "AoA= n/a"
 
-            doppler_text = (
-                f"D={doppler_bin:+5.0f}" if IS_BI_MODE else self._target_doppler_text(latest_disp, d_idx)
-            )
+            doppler_text = self._target_doppler_text(latest_disp, fit_d)
             line = (
                 f"{rank}. R={r_idx:4d} (rel={range_text}) {doppler_text}"
                 f" S={strength_db:6.1f}dB N={int(cluster['cluster_size']):2d}"
@@ -5390,9 +5482,9 @@ class MainWindow(QtWidgets.QMainWindow):
             entries.append(
                 {
                     "rank": rank,
-                    "range_idx": r_idx,
+                    "range_idx": fit_r,
                     "doppler_text": doppler_text,
-                    "doppler_hz": self._target_doppler_hz(latest_disp, d_idx),
+                    "doppler_hz": self._target_doppler_hz(latest_disp, fit_d),
                     "relative_range_bins": relative_range_bins,
                     "range_value": range_value,
                     "aoa_deg": aoa_deg,
@@ -5715,13 +5807,22 @@ class MainWindow(QtWidgets.QMainWindow):
             self.channel_bias_vector = np.ones(len(CHANNELS), dtype=np.complex128)
             self.phase_calibrated = False
 
-        self.channel_bias_vector = self._normalize_channel_bias_vector(self.channel_bias_vector)
+        self.channel_bias_vector = normalize_channel_bias_vector(self.channel_bias_vector, len(CHANNELS))
         safe_bias = np.where(np.abs(self.channel_bias_vector) > 1e-12, self.channel_bias_vector, 1.0 + 0.0j)
         z_comp = z.astype(np.complex128, copy=False) / safe_bias
         phase_comp_rel = np.angle(z_comp * np.conj(z_comp[0]))
         phase_comp = np.unwrap(phase_comp_rel.astype(np.float64))
         phase_comp[0] = 0.0
-        return d_idx, r_idx, doppler_bin, phase_raw, phase_comp
+        return d_idx, r_idx, doppler_bin, phase_raw, phase_comp, z_comp
+
+    def _estimate_bearing(self, snapshot):
+        return estimate_bearing(
+            snapshot,
+            self.center_freq_hz,
+            self.antenna_spacing_m,
+            self.aoa_method.currentData(),
+            self.fit_peak.isChecked(),
+        )
 
     def _update_phase_curve_plot(self):
         if len(CHANNELS) < 2:
@@ -5752,7 +5853,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 [], "bin", self._format_target_sector_scale_text("range bin"), 1.0
             )
             return
-        self._update_target_sector_plot(entries, axis_unit, scale_text, range_scale)
+        if self._angle_ui_available():
+            self._update_target_sector_plot(entries, axis_unit, scale_text, range_scale)
 
     def toggle_mti(self):
         global enable_mti
@@ -5907,21 +6009,23 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._set_aoa_status_text("AoA: waiting same-frame phase")
             return
 
-        _, r_idx, doppler_bin, phase_raw, phase_comp = phase_result
+        _, r_idx, doppler_bin, phase_raw, phase_comp, z_comp = phase_result
         self.phase_curve_raw = phase_raw
         self.phase_curve_comp = phase_comp
         self.phase_target_range_idx = r_idx
         self.phase_target_doppler_idx = int(target_d_idx)
         self._update_phase_curve_plot()
 
-        aoa_deg, slope = estimate_aoa_from_phase(phase_comp, self.center_freq_hz, self.antenna_spacing_m)
+        aoa_deg, slope = self._estimate_bearing(z_comp)
 
         calib_tag = "calibrated" if self.phase_calibrated else "uncalibrated"
         clicked_text = "Phase@Clicked: click RD map to query"
         if self.clicked_range_idx is not None and self.clicked_doppler_idx is not None:
             clicked_phase = self._compute_phase_vectors()
             if clicked_phase is not None:
-                _, clicked_r_idx, clicked_doppler_bin, clicked_phase_raw, clicked_phase_comp = clicked_phase
+                _, clicked_r_idx, clicked_doppler_bin, clicked_phase_raw, clicked_phase_comp, _ = (
+                    clicked_phase
+                )
                 disp_idx = max(0, min(display_channel, len(CHANNELS) - 1))
                 clicked_text = (
                     f"Phase@Clicked R={clicked_r_idx},D={clicked_doppler_bin:+.0f},F={self.synced_frame_id}: "
@@ -6010,6 +6114,14 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.total_dsp_time += latest["dsp_time"]
                 updated_any = True
 
+        if updated_any:
+            if self._last_stream_update is None:
+                self._set_status_label_text(self.lbl_status, "Status: Receiving sensing frames")
+            self._last_stream_update = time.monotonic()
+        elif self._last_stream_update is not None and time.monotonic() - self._last_stream_update > 2.0:
+            self._last_stream_update = None
+            self._set_status_label_text(self.lbl_status, "Status: Waiting for backend stream...")
+
         if len(CHANNELS) != self._last_known_channel_count:
             self._handle_runtime_channel_count_change()
             updated_any = True
@@ -6045,6 +6157,19 @@ class MainWindow(QtWidgets.QMainWindow):
             rd_data = latest_disp.get("rd")
             md_data = latest_disp.get("md")
             if rd_data is not None:
+                axes_key = (
+                    latest_disp["viewer_params"],
+                    latest_disp["range_fft_size"],
+                    latest_disp["doppler_fft_size"],
+                    latest_disp["source_doppler_rows"],
+                    latest_disp["display_doppler_bins"],
+                    rd_data.shape,
+                    latest_disp["display_downsample"],
+                    latest_disp["display_range_downsample"],
+                    self.velocity_carrier_hz,
+                )
+            if rd_data is not None and axes_key != getattr(self, "_display_axes", None):
+                self._display_axes = axes_key
                 self.physical_plot_axes.update(
                     self.rd_plot,
                     self.md_plot,
@@ -6090,8 +6215,11 @@ class MainWindow(QtWidgets.QMainWindow):
                     high_level = float(rd_levels[1])
                 else:
                     low_level, high_level = get_delay_doppler_display_db_range()
-                self.rd_img.setLevels((low_level, high_level))
-                self.rd_colorbar.setLevels(values=(low_level, high_level))
+                levels = (low_level, high_level)
+                if levels != getattr(self, "_rd_levels", None):
+                    self._rd_levels = levels
+                    self.rd_img.setLevels(levels)
+                    self.rd_colorbar.setLevels(values=levels)
                 rows, cols = rd_data.shape  # rows=doppler, cols=range
                 self.rd_doppler_min = -0.5 * float(rows)
                 self.rd_doppler_span = float(rows)

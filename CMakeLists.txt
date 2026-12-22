@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(OpenISAC CXX)
 
+include(CheckLanguage)
 include(CTest)
 
 if(BUILD_TESTING)
@@ -25,18 +26,47 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Find required libraries
-find_package(Boost 1.66 CONFIG QUIET)
-if(Boost_FOUND AND Boost_VERSION VERSION_GREATER_EQUAL 1.89.0)
-    find_package(boost_system ${Boost_VERSION} EXACT CONFIG QUIET)
-    if(NOT boost_system_FOUND)
-        # Some Boost 1.89+ packages omit the standalone Boost.System CMake
-        # component, but UHD 4.10 and older package configs still request it.
-        set(OPENISAC_BOOST_VERSION "${Boost_VERSION}")
-        set(boost_system_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmake/boost_system")
-        message(STATUS "Using header-only Boost.System compatibility target for Boost ${Boost_VERSION}")
+set(OPENISAC_RADIO_BACKENDS
+    "auto"
+    CACHE STRING "Radio backends: auto or a semicolon-separated list of uhd, sim, xr1710g, omnisdr")
+if(OPENISAC_RADIO_BACKENDS STREQUAL "auto")
+    set(radio_backends uhd sim xr1710g)
+    find_package(OmniCoreHost 1.0.2 CONFIG QUIET)
+    if(OmniCoreHost_FOUND)
+        list(APPEND radio_backends omnisdr)
+    endif()
+else()
+    set(radio_backends ${OPENISAC_RADIO_BACKENDS})
+    if(NOT radio_backends)
+        message(FATAL_ERROR "Select at least one backend in OPENISAC_RADIO_BACKENDS")
+    endif()
+    foreach(backend IN LISTS radio_backends)
+        if(NOT backend MATCHES "^(uhd|sim|xr1710g|omnisdr)$")
+            message(
+                FATAL_ERROR
+                    "Unknown OPENISAC_RADIO_BACKENDS entry '${backend}'. Choose uhd, sim, xr1710g or omnisdr."
+            )
+        endif()
+    endforeach()
+    if("omnisdr" IN_LIST radio_backends)
+        find_package(OmniCoreHost 1.0.2 CONFIG REQUIRED)
     endif()
 endif()
-find_package(UHD REQUIRED)
+message(STATUS "OpenISAC radio backends: ${radio_backends}")
+if("uhd" IN_LIST radio_backends)
+    find_package(Boost 1.66 CONFIG QUIET)
+    if(Boost_FOUND AND Boost_VERSION VERSION_GREATER_EQUAL 1.89.0)
+        find_package(boost_system ${Boost_VERSION} EXACT CONFIG QUIET)
+        if(NOT boost_system_FOUND)
+            # Some Boost 1.89+ packages omit the standalone Boost.System CMake
+            # component, but UHD 4.10 and older package configs still request it.
+            set(OPENISAC_BOOST_VERSION "${Boost_VERSION}")
+            set(boost_system_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmake/boost_system")
+            message(STATUS "Using header-only Boost.System compatibility target for Boost ${Boost_VERSION}")
+        endif()
+    endif()
+    find_package(UHD REQUIRED)
+endif()
 
 set(Boost_NO_BOOST_CMAKE ON)
 find_package(Boost 1.66 REQUIRED)
@@ -102,7 +132,7 @@ set_target_properties(aff3ct::aff3ct-shared-lib PROPERTIES INTERFACE_INCLUDE_DIR
 
 # Find third-party libraries
 set(OPENISAC_DPDK_TARGET "")
-if(PKG_CONFIG_FOUND)
+if(PKG_CONFIG_FOUND AND "uhd" IN_LIST radio_backends)
     # Preserve pkg-config library paths and link options for non-system installs.
     pkg_check_modules(LIBDPDK QUIET IMPORTED_TARGET libdpdk)
     if(TARGET PkgConfig::LIBDPDK)
@@ -262,17 +292,37 @@ endif()
 set(OPENISAC_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set(OPENISAC_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-find_package(OmniCoreHost 1.0.2 CONFIG QUIET)
-add_library(openisac_omnisdr STATIC src/OmniSdrBackend.cpp)
-target_include_directories(openisac_omnisdr PRIVATE ${OPENISAC_INCLUDE_DIR})
-if(OmniCoreHost_FOUND)
-    target_compile_definitions(openisac_omnisdr PRIVATE OPENISAC_HAS_OCH=1)
-    target_link_libraries(openisac_omnisdr PRIVATE OmniCore::omnicore)
-    message(STATUS "OmniCore SDR backend enabled (native OCH)")
+add_library(openisac_host STATIC src/AsyncLogger.cpp src/ThreadScheduling.cpp)
+target_include_directories(openisac_host PRIVATE ${OPENISAC_INCLUDE_DIR})
+target_link_libraries(openisac_host PRIVATE Threads::Threads)
+target_compile_options(openisac_host PRIVATE ${COMMON_COMPILE_OPTIONS})
+
+add_library(openisac_radio STATIC src/RadioBackend.cpp)
+target_include_directories(openisac_radio PRIVATE ${OPENISAC_INCLUDE_DIR})
+target_compile_options(openisac_radio PRIVATE ${COMMON_COMPILE_OPTIONS})
+target_link_libraries(openisac_radio PRIVATE openisac_host Threads::Threads OpenMP::OpenMP_CXX)
+foreach(backend IN LISTS radio_backends)
+    string(TOUPPER "${backend}" backend_upper)
+    target_compile_definitions(openisac_radio PRIVATE "OPENISAC_RADIO_${backend_upper}=1")
+endforeach()
+if("uhd" IN_LIST radio_backends)
+    target_sources(openisac_radio PRIVATE src/UhdBackend.cpp)
+    target_include_directories(openisac_radio PRIVATE ${UHD_INCLUDE_DIRS})
+    target_link_libraries(openisac_radio PRIVATE ${UHD_LIBRARIES})
+endif()
+if("sim" IN_LIST radio_backends)
+    target_sources(openisac_radio PRIVATE src/SimBackend.cpp)
+endif()
+if("xr1710g" IN_LIST radio_backends)
+    target_sources(openisac_radio PRIVATE src/Xr1710gBackend.cpp)
+endif()
+if("omnisdr" IN_LIST radio_backends)
+    target_sources(openisac_radio PRIVATE src/OmniSdrBackend.cpp)
+    target_link_libraries(openisac_radio PRIVATE OmniCore::omnicore)
     if(BUILD_TESTING)
         add_executable(OmniSdrHardwareTest tests/omnisdr_hardware_test.cpp)
         target_include_directories(OmniSdrHardwareTest PRIVATE ${OPENISAC_INCLUDE_DIR})
-        target_link_libraries(OmniSdrHardwareTest PRIVATE openisac_omnisdr)
+        target_link_libraries(OmniSdrHardwareTest PRIVATE openisac_radio)
         add_test(NAME OmniSdrHardware COMMAND OmniSdrHardwareTest)
         set_tests_properties(OmniSdrHardware PROPERTIES LABELS "radio;hardware" SKIP_RETURN_CODE 77)
     endif()
@@ -286,34 +336,19 @@ set_source_files_properties(${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp PROPERTIES CO
 #===========================================================
 # BS Executable
 #===========================================================
-add_executable(
-    BS
-    ${OPENISAC_SRC_DIR}/BS.cpp
-    ${OPENISAC_SRC_DIR}/SensingChannel.cpp
-    ${OPENISAC_SRC_DIR}/UhdBackend.cpp
-    ${OPENISAC_SRC_DIR}/SimBackend.cpp
-    ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp
-    ${OPENISAC_SRC_DIR}/AsyncLogger.cpp
-    ${OPENISAC_SRC_DIR}/LDPCCodec.cpp
-    ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
+add_executable(BS src/RadioMain.cpp ${OPENISAC_SRC_DIR}/BS.cpp ${OPENISAC_SRC_DIR}/SensingChannel.cpp
+                  ${OPENISAC_SRC_DIR}/LDPCCodec.cpp ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
 
 target_include_directories(
-    BS
-    PRIVATE ${UHD_INCLUDE_DIRS}
-            ${FFTW3f_INCLUDE_DIRS}
-            ${YAMLCPP_INCLUDE_DIRS}
-            ${OPENISAC_ZMQ_INCLUDE_DIRS}
-            ${OPENISAC_INCLUDE_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}
-            ${Boost_INCLUDE_DIRS})
+    BS PRIVATE ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS}
+               ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR} ${Boost_INCLUDE_DIRS})
 
 target_link_libraries(
     BS
-    PRIVATE openisac_omnisdr
-            ${UHD_LIBRARIES}
+    PRIVATE openisac_radio
+            ${OPENISAC_DPDK_TARGET}
             Threads::Threads
             OpenMP::OpenMP_CXX
-            ${OPENISAC_DPDK_TARGET}
             ${FFTW3f_LIBRARIES}
             ${FFTW3f_THREADS_LIBRARY}
             aff3ct::aff3ct-shared-lib
@@ -327,31 +362,16 @@ target_compile_options(BS PRIVATE ${COMMON_COMPILE_OPTIONS})
 #===========================================================
 # UE Executable
 #===========================================================
-add_executable(
-    UE
-    ${OPENISAC_SRC_DIR}/UE.cpp
-    ${OPENISAC_SRC_DIR}/SensingChannel.cpp
-    ${OPENISAC_SRC_DIR}/UhdBackend.cpp
-    ${OPENISAC_SRC_DIR}/SimBackend.cpp
-    ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp
-    ${OPENISAC_SRC_DIR}/AsyncLogger.cpp
-    ${OPENISAC_SRC_DIR}/LDPCCodec.cpp
-    ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
+add_executable(UE src/RadioMain.cpp ${OPENISAC_SRC_DIR}/UE.cpp ${OPENISAC_SRC_DIR}/SensingChannel.cpp
+                  ${OPENISAC_SRC_DIR}/LDPCCodec.cpp ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
 
 target_include_directories(
-    UE
-    PRIVATE ${UHD_INCLUDE_DIRS}
-            ${Boost_INCLUDE_DIRS}
-            ${FFTW3f_INCLUDE_DIRS}
-            ${YAMLCPP_INCLUDE_DIRS}
-            ${OPENISAC_ZMQ_INCLUDE_DIRS}
-            ${OPENISAC_INCLUDE_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR})
+    UE PRIVATE ${Boost_INCLUDE_DIRS} ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS}
+               ${OPENISAC_ZMQ_INCLUDE_DIRS} ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(
     UE
-    PRIVATE openisac_omnisdr
-            ${UHD_LIBRARIES}
+    PRIVATE openisac_radio
             ${FFTW3f_LIBRARIES}
             ${FFTW3f_THREADS_LIBRARY}
             Threads::Threads
@@ -368,26 +388,58 @@ target_compile_options(UE PRIVATE ${COMMON_COMPILE_OPTIONS} -ffast-math # UE spe
 #===========================================================
 # ChannelSimulator Executable (run the system without USRP)
 #===========================================================
-add_executable(ChannelSimulator ${OPENISAC_SRC_DIR}/ChannelSimulator.cpp ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
+if("sim" IN_LIST radio_backends)
+    option(OPENISAC_RAY_CUDA "Use CUDA for the simulator IQ channel when available" ON)
+    if(OPENISAC_RAY_CUDA)
+        check_language(CUDA)
+        if(CMAKE_CUDA_COMPILER)
+            enable_language(CUDA)
+            find_package(CUDAToolkit QUIET)
+        endif()
+    endif()
 
-target_include_directories(
-    ChannelSimulator PRIVATE ${UHD_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS}
-                             ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR} ${Boost_INCLUDE_DIRS})
+    add_library(openisac_ray STATIC src/RayChannel.cpp)
+    target_include_directories(openisac_ray PUBLIC ${OPENISAC_INCLUDE_DIR})
+    target_link_libraries(openisac_ray PUBLIC OpenMP::OpenMP_CXX rt)
+    target_compile_options(openisac_ray PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${COMMON_COMPILE_OPTIONS}
+                                                -ffast-math>)
+    if(OPENISAC_RAY_CUDA
+       AND CMAKE_CUDA_COMPILER
+       AND TARGET CUDA::cufft)
+        set_target_properties(openisac_ray PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+        target_sources(openisac_ray PRIVATE src/RayChannel.cu)
+        target_compile_definitions(openisac_ray PUBLIC OPENISAC_RAY_CUDA)
+        target_link_libraries(openisac_ray PRIVATE CUDA::cudart CUDA::cufft)
+        target_compile_options(openisac_ray PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3>)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(ray_channel_test tests/ray_channel_test.cpp)
+        target_link_libraries(ray_channel_test PRIVATE openisac_ray)
+        add_test(NAME ray_channel COMMAND ray_channel_test)
+    endif()
+    add_executable(ChannelSimulator ${OPENISAC_SRC_DIR}/ChannelSimulator.cpp)
 
-target_link_libraries(
-    ChannelSimulator
-    PRIVATE ${UHD_LIBRARIES}
-            Threads::Threads
-            OpenMP::OpenMP_CXX
-            ${OPENISAC_YAMLCPP_TARGET}
-            ${YAMLCPP_LIBRARIES}
-            ${OPENISAC_ZMQ_LINK}
-            rt)
+    target_include_directories(
+        ChannelSimulator PRIVATE ${YAMLCPP_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS} ${OPENISAC_INCLUDE_DIR}
+                                 ${CMAKE_CURRENT_SOURCE_DIR} ${Boost_INCLUDE_DIRS})
 
-target_compile_options(
-    ChannelSimulator PRIVATE ${COMMON_COMPILE_OPTIONS}
-                             -ffast-math # Enable SIMD vectorization of complex<float> arithmetic
-)
+    target_link_libraries(
+        ChannelSimulator
+        PRIVATE openisac_ray
+                openisac_host
+                Threads::Threads
+                OpenMP::OpenMP_CXX
+                ${OPENISAC_YAMLCPP_TARGET}
+                ${YAMLCPP_LIBRARIES}
+                ${OPENISAC_ZMQ_LINK}
+                rt)
+
+    target_compile_options(
+        ChannelSimulator PRIVATE ${COMMON_COMPILE_OPTIONS}
+                                 -ffast-math # Enable SIMD vectorization of complex<float> arithmetic
+    )
+
+endif()
 
 #===========================================================
 # Standalone UDP link tester
@@ -414,60 +466,61 @@ target_link_libraries(LDPCFixedBench PRIVATE Threads::Threads aff3ct::aff3ct-sha
 target_compile_options(LDPCFixedBench PRIVATE ${COMMON_COMPILE_OPTIONS})
 message(STATUS "CPU target: LDPCFixedBench")
 
-# Read-only XR1710G consumer/probe; no UHD dependency in the adapter itself.
-add_executable(Xr1710gRxProbe tools/xr1710g_rx_probe.cpp ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp)
-target_include_directories(Xr1710gRxProbe PRIVATE ${OPENISAC_INCLUDE_DIR})
-target_link_libraries(Xr1710gRxProbe PRIVATE Threads::Threads OpenMP::OpenMP_CXX rt)
-target_compile_options(Xr1710gRxProbe PRIVATE ${COMMON_COMPILE_OPTIONS})
+if("xr1710g" IN_LIST radio_backends)
+    # Read-only XR1710G consumer/probe; no UHD dependency in the adapter itself.
+    add_executable(Xr1710gRxProbe tools/xr1710g_rx_probe.cpp ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp)
+    target_include_directories(Xr1710gRxProbe PRIVATE ${OPENISAC_INCLUDE_DIR})
+    target_link_libraries(Xr1710gRxProbe PRIVATE Threads::Threads OpenMP::OpenMP_CXX rt)
+    target_compile_options(Xr1710gRxProbe PRIVATE ${COMMON_COMPILE_OPTIONS})
 
-add_executable(Xr1710gConvertBench tools/xr1710g_convert_bench.cpp)
-target_include_directories(Xr1710gConvertBench PRIVATE ${OPENISAC_INCLUDE_DIR})
-target_link_libraries(Xr1710gConvertBench PRIVATE OpenMP::OpenMP_CXX)
-target_compile_options(Xr1710gConvertBench PRIVATE ${COMMON_COMPILE_OPTIONS})
+    add_executable(Xr1710gConvertBench tools/xr1710g_convert_bench.cpp)
+    target_include_directories(Xr1710gConvertBench PRIVATE ${OPENISAC_INCLUDE_DIR})
+    target_link_libraries(Xr1710gConvertBench PRIVATE OpenMP::OpenMP_CXX)
+    target_compile_options(Xr1710gConvertBench PRIVATE ${COMMON_COMPILE_OPTIONS})
+
+    if(BUILD_TESTING)
+        add_executable(Xr1710gBsBridge tests/xr1710g_bs_bridge.cpp)
+        target_include_directories(Xr1710gBsBridge PRIVATE ${OPENISAC_INCLUDE_DIR})
+        target_link_libraries(Xr1710gBsBridge PRIVATE Threads::Threads rt)
+        target_compile_options(Xr1710gBsBridge PRIVATE ${COMMON_COMPILE_OPTIONS})
+
+        add_executable(Xr1710gBackendTest tests/xr1710g_backend_test.cpp
+                                          ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp)
+        target_include_directories(Xr1710gBackendTest PRIVATE ${OPENISAC_INCLUDE_DIR})
+        target_link_libraries(Xr1710gBackendTest PRIVATE Threads::Threads OpenMP::OpenMP_CXX rt)
+        target_compile_options(Xr1710gBackendTest PRIVATE ${COMMON_COMPILE_OPTIONS})
+        add_test(NAME Xr1710gBackend COMMAND Xr1710gBackendTest)
+        set_tests_properties(Xr1710gBackend PROPERTIES LABELS "cpu;radio;xr1710g" TIMEOUT 15)
+
+        add_executable(Xr1710gConfigTest tests/xr1710g_config_test.cpp ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp)
+        target_include_directories(
+            Xr1710gConfigTest PRIVATE ${OPENISAC_INCLUDE_DIR} ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS}
+                                      ${OPENISAC_ZMQ_INCLUDE_DIRS})
+        target_link_libraries(
+            Xr1710gConfigTest
+            PRIVATE openisac_host
+                    Threads::Threads
+                    OpenMP::OpenMP_CXX
+                    ${OPENISAC_YAMLCPP_TARGET}
+                    ${YAMLCPP_LIBRARIES}
+                    ${OPENISAC_ZMQ_LINK}
+                    rt)
+        target_compile_options(Xr1710gConfigTest PRIVATE ${COMMON_COMPILE_OPTIONS})
+        add_test(NAME Xr1710gConfig COMMAND Xr1710gConfigTest "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(Xr1710gConfig PROPERTIES LABELS "cpu;radio;xr1710g" TIMEOUT 15)
+    endif()
+endif()
 
 if(BUILD_TESTING)
-    add_executable(Xr1710gBsBridge tests/xr1710g_bs_bridge.cpp)
-    target_include_directories(Xr1710gBsBridge PRIVATE ${OPENISAC_INCLUDE_DIR})
-    target_link_libraries(Xr1710gBsBridge PRIVATE Threads::Threads rt)
-    target_compile_options(Xr1710gBsBridge PRIVATE ${COMMON_COMPILE_OPTIONS})
-
-    add_executable(Xr1710gBackendTest tests/xr1710g_backend_test.cpp ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp)
-    target_include_directories(Xr1710gBackendTest PRIVATE ${OPENISAC_INCLUDE_DIR})
-    target_link_libraries(Xr1710gBackendTest PRIVATE Threads::Threads OpenMP::OpenMP_CXX rt)
-    target_compile_options(Xr1710gBackendTest PRIVATE ${COMMON_COMPILE_OPTIONS})
-    add_test(NAME Xr1710gBackend COMMAND Xr1710gBackendTest)
-    set_tests_properties(Xr1710gBackend PROPERTIES LABELS "cpu;radio;xr1710g" TIMEOUT 15)
-
-    add_executable(Xr1710gConfigTest tests/xr1710g_config_test.cpp ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp
-                                     ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
-    target_include_directories(
-        Xr1710gConfigTest PRIVATE ${OPENISAC_INCLUDE_DIR} ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS}
-                                  ${OPENISAC_ZMQ_INCLUDE_DIRS} ${UHD_INCLUDE_DIRS})
-    target_link_libraries(
-        Xr1710gConfigTest PRIVATE Threads::Threads OpenMP::OpenMP_CXX ${OPENISAC_YAMLCPP_TARGET}
-                                  ${YAMLCPP_LIBRARIES} ${OPENISAC_ZMQ_LINK} rt)
-    target_compile_options(Xr1710gConfigTest PRIVATE ${COMMON_COMPILE_OPTIONS})
-    add_test(NAME Xr1710gConfig COMMAND Xr1710gConfigTest "${CMAKE_CURRENT_SOURCE_DIR}")
-    set_tests_properties(Xr1710gConfig PROPERTIES LABELS "cpu;radio;xr1710g" TIMEOUT 15)
-
-    add_executable(
-        BistaticTimelineTest
-        tests/bistatic_timeline_test.cpp ${OPENISAC_SRC_DIR}/SensingChannel.cpp
-        ${OPENISAC_SRC_DIR}/UhdBackend.cpp ${OPENISAC_SRC_DIR}/SimBackend.cpp
-        ${OPENISAC_SRC_DIR}/Xr1710gBackend.cpp ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
+    add_executable(BistaticTimelineTest tests/bistatic_timeline_test.cpp
+                                        ${OPENISAC_SRC_DIR}/SensingChannel.cpp)
     target_include_directories(
         BistaticTimelineTest
-        PRIVATE ${OPENISAC_INCLUDE_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}
-                ${FFTW3f_INCLUDE_DIRS}
-                ${OPENISAC_ZMQ_INCLUDE_DIRS}
-                ${UHD_INCLUDE_DIRS}
-                ${YAMLCPP_INCLUDE_DIRS}
-                ${Boost_INCLUDE_DIRS})
+        PRIVATE ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR} ${FFTW3f_INCLUDE_DIRS}
+                ${OPENISAC_ZMQ_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
     target_link_libraries(
         BistaticTimelineTest
-        PRIVATE openisac_omnisdr
-                ${UHD_LIBRARIES}
+        PRIVATE openisac_radio
                 ${FFTW3f_LIBRARIES}
                 ${FFTW3f_THREADS_LIBRARY}
                 Threads::Threads
@@ -486,30 +539,31 @@ if(BUILD_TESTING)
     add_test(NAME PpsTimeAlignment COMMAND PpsTimeAlignmentTest)
     set_tests_properties(PpsTimeAlignment PROPERTIES LABELS "cpu;sync" TIMEOUT 15)
 
-    add_executable(SyncPreambleTest tests/sync_preamble_test.cpp ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
+    add_executable(SyncPreambleTest tests/sync_preamble_test.cpp)
     target_include_directories(
         SyncPreambleTest PRIVATE ${OPENISAC_INCLUDE_DIR} ${FFTW3f_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS}
-                                 ${UHD_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
-    target_link_libraries(SyncPreambleTest PRIVATE ${FFTW3f_LIBRARIES} Threads::Threads OpenMP::OpenMP_CXX
-                                                   ${OPENISAC_ZMQ_LINK})
+                                 ${YAMLCPP_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
+    target_link_libraries(
+        SyncPreambleTest
+        PRIVATE openisac_host
+                ${FFTW3f_LIBRARIES}
+                Threads::Threads
+                OpenMP::OpenMP_CXX
+                ${OPENISAC_ZMQ_LINK}
+                ${OPENISAC_YAMLCPP_TARGET}
+                ${YAMLCPP_LIBRARIES})
     target_compile_options(SyncPreambleTest PRIVATE ${COMMON_COMPILE_OPTIONS})
     add_test(NAME SyncPreamble COMMAND SyncPreambleTest)
     set_tests_properties(SyncPreamble PROPERTIES LABELS "cpu;sync" TIMEOUT 30)
 
     add_executable(LDPCConfigTest tests/ldpc_config_test.cpp ${OPENISAC_SRC_DIR}/LDPCCodec.cpp
-                                  ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
+                                  ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
     target_include_directories(
-        LDPCConfigTest
-        PRIVATE ${UHD_INCLUDE_DIRS}
-                ${FFTW3f_INCLUDE_DIRS}
-                ${YAMLCPP_INCLUDE_DIRS}
-                ${OPENISAC_ZMQ_INCLUDE_DIRS}
-                ${OPENISAC_INCLUDE_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}
-                ${Boost_INCLUDE_DIRS})
+        LDPCConfigTest PRIVATE ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS}
+                               ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR} ${Boost_INCLUDE_DIRS})
     target_link_libraries(
         LDPCConfigTest
-        PRIVATE ${UHD_LIBRARIES}
+        PRIVATE openisac_host
                 ${FFTW3f_LIBRARIES}
                 ${FFTW3f_THREADS_LIBRARY}
                 Threads::Threads
@@ -524,19 +578,13 @@ if(BUILD_TESTING)
     set_tests_properties(LDPCConfig PROPERTIES LABELS "cpu;ldpc" TIMEOUT 120)
 
     add_executable(ModulationTest tests/modulation_test.cpp ${OPENISAC_SRC_DIR}/LDPCCodec.cpp
-                                  ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
+                                  ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
     target_include_directories(
-        ModulationTest
-        PRIVATE ${UHD_INCLUDE_DIRS}
-                ${FFTW3f_INCLUDE_DIRS}
-                ${YAMLCPP_INCLUDE_DIRS}
-                ${OPENISAC_ZMQ_INCLUDE_DIRS}
-                ${OPENISAC_INCLUDE_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}
-                ${Boost_INCLUDE_DIRS})
+        ModulationTest PRIVATE ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS}
+                               ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR} ${Boost_INCLUDE_DIRS})
     target_link_libraries(
         ModulationTest
-        PRIVATE ${UHD_LIBRARIES}
+        PRIVATE openisac_host
                 ${FFTW3f_LIBRARIES}
                 ${FFTW3f_THREADS_LIBRARY}
                 Threads::Threads
@@ -551,19 +599,13 @@ if(BUILD_TESTING)
     set_tests_properties(Modulation PROPERTIES LABELS "cpu;modulation;ldpc" TIMEOUT 120)
 
     add_executable(LDPCRateTest tests/ldpc_rate_test.cpp ${OPENISAC_SRC_DIR}/LDPCCodec.cpp
-                                ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp ${OPENISAC_SRC_DIR}/AsyncLogger.cpp)
+                                ${OPENISAC_SRC_DIR}/LDPC5041008SIMD.cpp)
     target_include_directories(
-        LDPCRateTest
-        PRIVATE ${UHD_INCLUDE_DIRS}
-                ${FFTW3f_INCLUDE_DIRS}
-                ${YAMLCPP_INCLUDE_DIRS}
-                ${OPENISAC_ZMQ_INCLUDE_DIRS}
-                ${OPENISAC_INCLUDE_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}
-                ${Boost_INCLUDE_DIRS})
+        LDPCRateTest PRIVATE ${FFTW3f_INCLUDE_DIRS} ${YAMLCPP_INCLUDE_DIRS} ${OPENISAC_ZMQ_INCLUDE_DIRS}
+                             ${OPENISAC_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR} ${Boost_INCLUDE_DIRS})
     target_link_libraries(
         LDPCRateTest
-        PRIVATE ${UHD_LIBRARIES}
+        PRIVATE openisac_host
                 ${FFTW3f_LIBRARIES}
                 ${FFTW3f_THREADS_LIBRARY}
                 Threads::Threads
@@ -586,6 +628,9 @@ endif()
 #===========================================================
 # Installation Rules
 #===========================================================
-set(INSTALL_TARGETS BS UE ChannelSimulator UdpLinkTest)
+set(INSTALL_TARGETS BS UE UdpLinkTest)
+if(TARGET ChannelSimulator)
+    list(APPEND INSTALL_TARGETS ChannelSimulator)
+endif()
 
 install(TARGETS ${INSTALL_TARGETS} RUNTIME DESTINATION bin)
